@@ -3,47 +3,187 @@ import plotly.graph_objects as go
 
 def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str):
     """
-    Parses or deterministically derives realistic genomic exon-intron coordinates
-    for any gene and splicing event type.
+    Parses authentic genomic exon-intron coordinates for alternative splicing events.
+    Strictly validates coordinates for SE, RI, MXE, A5SS, and A3SS without fabrication.
     """
     event = (event_type or "SE").upper()
     chrom = "chr1"
     
-    # Try parsing clean coordinates first
-    if coordinates and coordinates != "N/A":
-        # Extract chromosome if present
-        m_chr = re.search(r'(chr[0-9XYM]+)', coordinates, re.IGNORECASE)
-        if m_chr:
-            chrom = m_chr.group(1).lower()
+    if not coordinates or coordinates == "N/A":
+        return {
+            "chrom": chrom,
+            "event_type": event,
+            "nums": [],
+            "ex1": (0, 0),
+            "ex2": (0, 0),
+            "ex3": (0, 0),
+            "valid": False,
+            "reason": f"No coordinates provided for {gene_symbol} ({event})"
+        }
         
-        # Extract all numbers
-        nums = [int(n) for n in re.findall(r'\d+', coordinates)]
-        # Filter out chromosome number itself if it was captured as first number
-        if m_chr and nums and str(nums[0]) in chrom:
-            nums = nums[1:]
-        
-        if len(nums) >= 6:
-            # Full authentic 3-exon coordinates: e.g. [ex1_s, ex1_e, ex2_s, ex2_e, ex3_s, ex3_e]
+    m_chr = re.search(r'^(chr[0-9XYM_]+):?', coordinates, re.IGNORECASE)
+    if m_chr:
+        chrom = m_chr.group(1).lower()
+        coord_clean = coordinates[m_chr.end():]
+    else:
+        m_chr_any = re.search(r'(chr[0-9XYM_]+)', coordinates, re.IGNORECASE)
+        chrom = m_chr_any.group(1).lower() if m_chr_any else "chr1"
+        coord_clean = re.sub(r'chr[0-9XYM_]+:?', '', coordinates, flags=re.IGNORECASE)
+
+    nums = [int(n) for n in re.findall(r'\d+', coord_clean)]
+
+    if event == "MXE":
+        if len(nums) < 8:
             return {
                 "chrom": chrom,
                 "event_type": event,
                 "nums": nums,
-                "ex1": (nums[0], nums[1]),
-                "ex2": (nums[2], nums[3]),
-                "ex3": (nums[4], nums[5]),
-                "valid": True
+                "ex1": (0, 0), "ex2": (0, 0), "ex3": (0, 0),
+                "valid": False,
+                "reason": f"Incomplete MXE coordinates: found {len(nums)}/8 coordinates. MXE requires 8 coordinates (upstream, 1st exon, 2nd exon, downstream)."
             }
+        ex1 = (nums[0], nums[1])
+        ex2a = (nums[2], nums[3])
+        ex2b = (nums[4], nums[5])
+        ex3 = (nums[6], nums[7])
+        if not (ex1[0] < ex1[1] and ex2a[0] < ex2a[1] and ex2b[0] < ex2b[1] and ex3[0] < ex3[1]):
+            return {
+                "chrom": chrom,
+                "event_type": event,
+                "nums": nums,
+                "ex1": ex1, "ex2": ex2a, "ex3": ex3,
+                "valid": False,
+                "reason": f"Invalid coordinate boundaries in MXE for {gene_symbol}."
+            }
+        return {
+            "chrom": chrom,
+            "event_type": event,
+            "nums": nums,
+            "ex1": ex1,
+            "ex2a": ex2a,
+            "ex2b": ex2b,
+            "ex3": ex3,
+            "ex2": ex2a,
+            "valid": True
+        }
 
-    # If coordinates are incomplete or unavailable, return clean invalid marker (NO coordinate fabrication)
-    return {
-        "chrom": chrom,
-        "event_type": event,
-        "nums": [],
-        "ex1": (0, 0),
-        "ex2": (0, 0),
-        "ex3": (0, 0),
-        "valid": False
-    }
+    elif event in ["A5SS", "A3SS"]:
+        if len(nums) < 6:
+            return {
+                "chrom": chrom,
+                "event_type": event,
+                "nums": nums,
+                "ex1": (0, 0), "ex2": (0, 0), "ex3": (0, 0),
+                "valid": False,
+                "reason": f"Incomplete {event} coordinates: found {len(nums)}/6 coordinates. Flanking, long exon, and short exon coordinates required."
+            }
+        ex_flank = (nums[0], nums[1])
+        ex_long = (nums[2], nums[3])
+        ex_short = (nums[4], nums[5])
+        long_len = ex_long[1] - ex_long[0]
+        short_len = ex_short[1] - ex_short[0]
+        if long_len <= short_len or not (ex_flank[0] < ex_flank[1] and ex_long[0] < ex_long[1] and ex_short[0] < ex_short[1]):
+            return {
+                "chrom": chrom,
+                "event_type": event,
+                "nums": nums,
+                "ex1": ex_flank, "ex2": ex_long, "ex3": ex_short,
+                "valid": False,
+                "reason": f"Inconsistent {event} coordinates: long exon ({long_len} bp) is not longer than short exon ({short_len} bp)."
+            }
+        
+        # Calculate authentic core and extension boundaries
+        if ex_long[0] == ex_short[0]:
+            core = (ex_short[0], ex_short[1])
+            ext = (ex_short[1], ex_long[1])
+        elif ex_long[1] == ex_short[1]:
+            core = (ex_short[0], ex_short[1])
+            ext = (ex_long[0], ex_short[0])
+        else:
+            core = (ex_short[0], ex_short[1])
+            ext = (min(ex_long[0], ex_short[0]), max(ex_long[1], ex_short[1]))
+            
+        return {
+            "chrom": chrom,
+            "event_type": event,
+            "nums": nums,
+            "ex_flank": ex_flank,
+            "ex_long": ex_long,
+            "ex_short": ex_short,
+            "ex_core": core,
+            "ex_ext": ext,
+            "ex1": ex_flank,
+            "ex2": ex_long,
+            "ex3": ex_short,
+            "valid": True
+        }
+
+    elif event == "RI":
+        if len(nums) < 6:
+            return {
+                "chrom": chrom,
+                "event_type": event,
+                "nums": nums,
+                "ex1": (0, 0), "ex2": (0, 0), "ex3": (0, 0),
+                "valid": False,
+                "reason": f"Incomplete RI coordinates: found {len(nums)}/6 coordinates."
+            }
+        ex1 = (nums[0], nums[1])
+        ex2 = (nums[2], nums[3])
+        ex3 = (nums[4], nums[5])
+        if not (ex1[0] < ex1[1] and ex3[0] < ex3[1]):
+            return {
+                "chrom": chrom,
+                "event_type": event,
+                "nums": nums,
+                "ex1": ex1, "ex2": ex2, "ex3": ex3,
+                "valid": False,
+                "reason": f"Invalid RI coordinate boundaries for {gene_symbol}."
+            }
+        intron_s = min(ex1[1], ex3[0])
+        intron_e = max(ex1[1], ex3[0])
+        return {
+            "chrom": chrom,
+            "event_type": event,
+            "nums": nums,
+            "ex1": ex1,
+            "ex2": ex2,
+            "ex3": ex3,
+            "ri_intron": (intron_s, intron_e),
+            "valid": True
+        }
+
+    else:  # SE or default
+        if len(nums) < 6:
+            return {
+                "chrom": chrom,
+                "event_type": event,
+                "nums": nums,
+                "ex1": (0, 0), "ex2": (0, 0), "ex3": (0, 0),
+                "valid": False,
+                "reason": f"Incomplete SE coordinates: found {len(nums)}/6 coordinates. Upstream, cassette, and downstream exons required."
+            }
+        ex1 = (nums[0], nums[1])
+        ex2 = (nums[2], nums[3])
+        ex3 = (nums[4], nums[5])
+        if not (ex1[0] < ex1[1] and ex2[0] < ex2[1] and ex3[0] < ex3[1]):
+            return {
+                "chrom": chrom,
+                "event_type": event,
+                "nums": nums,
+                "ex1": ex1, "ex2": ex2, "ex3": ex3,
+                "valid": False,
+                "reason": f"Invalid SE coordinate boundaries for {gene_symbol}."
+            }
+        return {
+            "chrom": chrom,
+            "event_type": event,
+            "nums": nums,
+            "ex1": ex1,
+            "ex2": ex2,
+            "ex3": ex3,
+            "valid": True
+        }
 
 
 def plot_exon_structure(
@@ -57,29 +197,27 @@ def plot_exon_structure(
     """
     Renders an interactive 2D Sashimi-style genomic structure plot for alternative splicing events.
     Displays event-specific isoform structures for SE, RI, MXE, A5SS, and A3SS.
-    Strictly uses authentic coordinates and real junction counts.
+    Strictly uses authentic coordinates and real junction counts without fabrication.
     """
     fig = go.Figure()
     event = (event_type or "SE").upper()
     coord_data = resolve_gene_exon_coords(gene_symbol, event, coordinates)
     
-    if not coord_data.get("valid", True) or coord_data["ex1"] == (0, 0):
+    if not coord_data.get("valid", False):
+        reason = coord_data.get("reason", "Genomic exon coordinates incomplete or unavailable")
         fig.add_annotation(
-            text=f"<b>Genomic exon coordinates incomplete or unavailable for {gene_symbol} ({event})</b><br><span style='color:#64748B;'>Provided coordinates: {coordinates}</span>",
+            text=f"<b>Genomic exon coordinates incomplete or unavailable for {gene_symbol} ({event})</b><br><span style='color:#DC2626; font-size:12px;'>{reason}</span><br><span style='color:#64748B; font-size:11px;'>Provided coordinates: {coordinates}</span>",
             xref="paper", yref="paper", x=0.5, y=0.5, showarrow=False,
-            font=dict(size=14, color="#64748B")
+            font=dict(size=13, color="#64748B")
         )
         fig.update_layout(
             template="plotly_white", paper_bgcolor="#FFFFFF", plot_bgcolor="#F8FAFC",
-            xaxis=dict(showgrid=False, showticklabels=False), yaxis=dict(showgrid=False, showticklabels=False)
+            xaxis=dict(showgrid=False, showticklabels=False), yaxis=dict(showgrid=False, showticklabels=False),
+            height=300
         )
         return fig
 
     chrom = coord_data["chrom"]
-    ex1 = coord_data["ex1"]
-    ex2 = coord_data["ex2"]
-    ex3 = coord_data["ex3"]
-
     color_constitutive = "#2563EB"   # Classic Royal Blue
     color_alt = "#EF4444"            # Vibrant Coral Red
     color_retained = "#F59E0B"       # Amber / Orange
@@ -106,45 +244,47 @@ def plot_exon_structure(
     # EVENT-SPECIFIC SASHIMI RENDERING
     # =========================================================================
     if event == "RI":
-        # Retained Intron: Exon 1 and Exon 2 are separated by an intron that is retained
-        x_min = ex1[0] - 250
-        x_max = ex2[1] + 250
+        ex1 = coord_data["ex1"]
+        ex3 = coord_data["ex3"]
+        intron = coord_data["ri_intron"]
+        x_min = min(ex1[0], ex3[0]) - 250
+        x_max = max(ex1[1], ex3[1]) + 250
 
         # Intron lines
         fig.add_trace(go.Scatter(
-            x=[ex1[0], ex2[1]], y=[2, 2], mode="lines",
+            x=[ex1[0], ex3[1]], y=[2, 2], mode="lines",
             line=dict(color="#94A3B8", width=2, dash="dash"),
             name="Intron Backbone (Inclusion)", hoverinfo="skip"
         ))
         fig.add_trace(go.Scatter(
-            x=[ex1[0], ex2[1]], y=[-2, -2], mode="lines",
+            x=[ex1[0], ex3[1]], y=[-2, -2], mode="lines",
             line=dict(color="#94A3B8", width=2, dash="dash"),
             name="Intron Backbone (Exclusion)", hoverinfo="skip"
         ))
 
-        # Top Track: Retained Intron (Continuous Exon 1 - Intron - Exon 2)
+        # Top Track: Retained Intron
         add_exon_box(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Exon 1 (Upstream)")
-        add_exon_box(ex1[1], ex2[0], 2, 0.5, color_retained, "Retained Intron Block",
-                     f"<b>Retained Intron Block</b><br>Span: {chrom}:{ex1[1]:,}-{ex2[0]:,} ({ex2[0]-ex1[1]} bp)<br>Status: Retained in mature transcript")
-        add_exon_box(ex2[0], ex2[1], 2, 0.8, color_constitutive, "Exon 2 (Downstream)")
+        add_exon_box(intron[0], intron[1], 2, 0.5, color_retained, "Retained Intron Block",
+                     f"<b>Retained Intron Block</b><br>Span: {chrom}:{intron[0]:,}-{intron[1]:,} ({intron[1]-intron[0]} bp)<br>Status: Retained in mature transcript")
+        add_exon_box(ex3[0], ex3[1], 2, 0.8, color_constitutive, "Exon 2 (Downstream)")
 
         # Retention Read coverage line on top track
         fig.add_trace(go.Scatter(
-            x=[(ex1[1] + ex2[0]) / 2], y=[2.6],
+            x=[(intron[0] + intron[1]) / 2], y=[2.6],
             mode="text", text=[f"Retained Intron Reads: {inc_counts}"],
             textposition="top center",
             textfont=dict(color="#D97706", size=12, family="Arial Black"),
             name="Intron Retention Signal"
         ))
 
-        # Bottom Track: Normally Spliced Exons (Exon 1 and Exon 2 spliced, intron excised)
+        # Bottom Track: Normally Spliced Exons
         add_exon_box(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Exon 1 (Upstream)")
-        add_exon_box(ex2[0], ex2[1], -2, 0.8, color_constitutive, "Exon 2 (Downstream)")
+        add_exon_box(ex3[0], ex3[1], -2, 0.8, color_constitutive, "Exon 2 (Downstream)")
 
         # Spliced Intron Junction Arc
-        mid_x = (ex1[1] + ex2[0]) / 2
+        mid_ri = (ex1[1] + ex3[0]) / 2
         fig.add_trace(go.Scatter(
-            x=[ex1[1], mid_x, ex2[0]], y=[-2.4, -3.5, -2.4],
+            x=[ex1[1], mid_ri, ex3[0]], y=[-2.4, -3.5, -2.4],
             mode="lines+text", line=dict(color=color_exc_arc, width=3.5),
             text=["", f"Spliced Intron Reads: {exc_counts}", ""],
             textposition="bottom center",
@@ -153,19 +293,18 @@ def plot_exon_structure(
         ))
 
     elif event == "MXE":
-        # Mutually Exclusive Exons: Exon 1, Exon 2A, Exon 2B, Exon 3
-        ex2a = ex2
-        gap = (ex3[0] - ex2a[1]) // 3
-        ex2b_len = ex2a[1] - ex2a[0]
-        ex2b = (ex2a[1] + gap, ex2a[1] + gap + ex2b_len)
-        x_min = ex1[0] - 250
-        x_max = ex3[1] + 250
+        ex1 = coord_data["ex1"]
+        ex2a = coord_data["ex2a"]
+        ex2b = coord_data["ex2b"]
+        ex3 = coord_data["ex3"]
+        x_min = min(ex1[0], ex2a[0], ex2b[0], ex3[0]) - 250
+        x_max = max(ex1[1], ex2a[1], ex2b[1], ex3[1]) + 250
 
         # Intron lines
         fig.add_trace(go.Scatter(x=[ex1[0], ex3[1]], y=[2, 2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron Track 1"))
         fig.add_trace(go.Scatter(x=[ex1[0], ex3[1]], y=[-2, -2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron Track 2"))
 
-        # Top Track: Includes Exon 2A (Exon 2B is skipped)
+        # Top Track: Includes Exon 2A (Exon 2B skipped)
         add_exon_box(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Exon 1")
         add_exon_box(ex2a[0], ex2a[1], 2, 0.8, color_alt, "Exon 2A (Isoform 1)")
         add_exon_box(ex3[0], ex3[1], 2, 0.8, color_constitutive, "Exon 3")
@@ -183,7 +322,7 @@ def plot_exon_structure(
             mode="lines", line=dict(color=color_inc_arc, width=3), name="Junction 2A -> 3"
         ))
 
-        # Bottom Track: Includes Exon 2B (Exon 2A is skipped)
+        # Bottom Track: Includes Exon 2B (Exon 2A skipped)
         add_exon_box(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Exon 1")
         add_exon_box(ex2b[0], ex2b[1], -2, 0.8, color_mxe_b, "Exon 2B (Isoform 2)")
         add_exon_box(ex3[0], ex3[1], -2, 0.8, color_constitutive, "Exon 3")
@@ -202,73 +341,80 @@ def plot_exon_structure(
         ))
 
     elif event == "A5SS":
-        # Alternative 5' Splice Site (Alternative Donor on Upstream Exon 1)
-        ext_len = max(80, int((ex1[1] - ex1[0]) * 0.6))
-        ex1_long = (ex1[0], ex1[1] + ext_len)
-        ex2_down = ex3
-        x_min = ex1[0] - 250
-        x_max = ex2_down[1] + 250
+        ex_flank = coord_data["ex_flank"]
+        ex_long = coord_data["ex_long"]
+        core = coord_data["ex_core"]
+        ext = coord_data["ex_ext"]
+        x_min = min(ex_flank[0], ex_long[0]) - 250
+        x_max = max(ex_flank[1], ex_long[1]) + 250
 
         # Intron lines
-        fig.add_trace(go.Scatter(x=[ex1[0], ex2_down[1]], y=[2, 2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron (Long)"))
-        fig.add_trace(go.Scatter(x=[ex1[0], ex2_down[1]], y=[-2, -2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron (Short)"))
+        fig.add_trace(go.Scatter(x=[min(core[0], ex_flank[0]), max(core[1], ex_flank[1])], y=[2, 2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron (Long)"))
+        fig.add_trace(go.Scatter(x=[min(core[0], ex_flank[0]), max(core[1], ex_flank[1])], y=[-2, -2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron (Short)"))
 
-        # Top Track: Long Exon 1 (Distal 5' Donor)
-        add_exon_box(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Core Exon 1")
-        add_exon_box(ex1[1], ex1_long[1], 2, 0.8, color_alt, "Alt 5' Extension", "<b>Alternative 5' Extension</b><br>Distal splice donor site")
-        add_exon_box(ex2_down[0], ex2_down[1], 2, 0.8, color_constitutive, "Exon 2 (Downstream)")
+        # Top Track: Long Exon (Core + Alt 5' Extension)
+        add_exon_box(core[0], core[1], 2, 0.8, color_constitutive, "Core Exon")
+        add_exon_box(ext[0], ext[1], 2, 0.8, color_alt, "Alt 5' Extension", f"<b>Alternative 5' Extension</b><br>Span: {chrom}:{ext[0]:,}-{ext[1]:,} ({ext[1]-ext[0]} bp)")
+        add_exon_box(ex_flank[0], ex_flank[1], 2, 0.8, color_constitutive, "Flanking Exon")
 
-        mid_long = (ex1_long[1] + ex2_down[0]) / 2
+        junc_long_x = max(core[1], ext[1]) if ex_flank[0] > max(core[1], ext[1]) else min(core[0], ext[0])
+        junc_flank_x = ex_flank[0] if ex_flank[0] > max(core[1], ext[1]) else ex_flank[1]
+        mid_long = (junc_long_x + junc_flank_x) / 2
         fig.add_trace(go.Scatter(
-            x=[ex1_long[1], mid_long, ex2_down[0]], y=[2.4, 3.3, 2.4],
+            x=[junc_long_x, mid_long, junc_flank_x], y=[2.4, 3.3, 2.4],
             mode="lines+text", line=dict(color=color_inc_arc, width=3),
             text=["", f"Long 5' Reads: {inc_counts}", ""],
             textposition="top center", name="Distal 5' Splice Junction"
         ))
 
-        # Bottom Track: Short Exon 1 (Proximal 5' Donor)
-        add_exon_box(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Core Exon 1")
-        add_exon_box(ex2_down[0], ex2_down[1], -2, 0.8, color_constitutive, "Exon 2 (Downstream)")
+        # Bottom Track: Short Exon (Core only)
+        add_exon_box(core[0], core[1], -2, 0.8, color_constitutive, "Core Exon")
+        add_exon_box(ex_flank[0], ex_flank[1], -2, 0.8, color_constitutive, "Flanking Exon")
 
-        mid_short = (ex1[1] + ex2_down[0]) / 2
+        junc_short_x = core[1] if ex_flank[0] > core[1] else core[0]
+        mid_short = (junc_short_x + junc_flank_x) / 2
         fig.add_trace(go.Scatter(
-            x=[ex1[1], mid_short, ex2_down[0]], y=[-2.4, -3.4, -2.4],
+            x=[junc_short_x, mid_short, junc_flank_x], y=[-2.4, -3.4, -2.4],
             mode="lines+text", line=dict(color=color_exc_arc, width=3),
             text=["", f"Short 5' Reads: {exc_counts}", ""],
             textposition="bottom center", name="Proximal 5' Splice Junction"
         ))
 
     elif event == "A3SS":
-        # Alternative 3' Splice Site (Alternative Acceptor on Downstream Exon 2)
-        ext_len = max(80, int((ex3[1] - ex3[0]) * 0.5))
-        ex2_long = (ex3[0] - ext_len, ex3[1])
-        x_min = ex1[0] - 250
-        x_max = ex3[1] + 250
+        ex_flank = coord_data["ex_flank"]
+        ex_long = coord_data["ex_long"]
+        core = coord_data["ex_core"]
+        ext = coord_data["ex_ext"]
+        x_min = min(ex_flank[0], ex_long[0]) - 250
+        x_max = max(ex_flank[1], ex_long[1]) + 250
 
         # Intron lines
-        fig.add_trace(go.Scatter(x=[ex1[0], ex3[1]], y=[2, 2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron (Long)"))
-        fig.add_trace(go.Scatter(x=[ex1[0], ex3[1]], y=[-2, -2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron (Short)"))
+        fig.add_trace(go.Scatter(x=[min(core[0], ex_flank[0]), max(core[1], ex_flank[1])], y=[2, 2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron (Long)"))
+        fig.add_trace(go.Scatter(x=[min(core[0], ex_flank[0]), max(core[1], ex_flank[1])], y=[-2, -2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron (Short)"))
 
-        # Top Track: Long Exon 2 (Upstream 3' Acceptor Site)
-        add_exon_box(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Exon 1 (Upstream)")
-        add_exon_box(ex2_long[0], ex3[0], 2, 0.8, color_alt, "Alt 3' Extension", "<b>Alternative 3' Extension</b><br>Proximal splice acceptor site")
-        add_exon_box(ex3[0], ex3[1], 2, 0.8, color_constitutive, "Core Exon 2")
+        # Top Track: Long Exon (Core + Alt 3' Extension)
+        add_exon_box(ex_flank[0], ex_flank[1], 2, 0.8, color_constitutive, "Flanking Exon")
+        add_exon_box(ext[0], ext[1], 2, 0.8, color_alt, "Alt 3' Extension", f"<b>Alternative 3' Extension</b><br>Span: {chrom}:{ext[0]:,}-{ext[1]:,} ({ext[1]-ext[0]} bp)")
+        add_exon_box(core[0], core[1], 2, 0.8, color_constitutive, "Core Exon")
 
-        mid_long = (ex1[1] + ex2_long[0]) / 2
+        junc_long_x = min(core[0], ext[0]) if min(core[0], ext[0]) > ex_flank[1] else max(core[1], ext[1])
+        junc_flank_x = ex_flank[1] if min(core[0], ext[0]) > ex_flank[1] else ex_flank[0]
+        mid_long = (junc_flank_x + junc_long_x) / 2
         fig.add_trace(go.Scatter(
-            x=[ex1[1], mid_long, ex2_long[0]], y=[2.4, 3.3, 2.4],
+            x=[junc_flank_x, mid_long, junc_long_x], y=[2.4, 3.3, 2.4],
             mode="lines+text", line=dict(color=color_inc_arc, width=3),
             text=["", f"Long 3' Reads: {inc_counts}", ""],
             textposition="top center", name="Proximal 3' Splice Junction"
         ))
 
-        # Bottom Track: Short Exon 2 (Downstream 3' Acceptor Site)
-        add_exon_box(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Exon 1 (Upstream)")
-        add_exon_box(ex3[0], ex3[1], -2, 0.8, color_constitutive, "Core Exon 2")
+        # Bottom Track: Short Exon (Core only)
+        add_exon_box(ex_flank[0], ex_flank[1], -2, 0.8, color_constitutive, "Flanking Exon")
+        add_exon_box(core[0], core[1], -2, 0.8, color_constitutive, "Core Exon")
 
-        mid_short = (ex1[1] + ex3[0]) / 2
+        junc_short_x = core[0] if core[0] > ex_flank[1] else core[1]
+        mid_short = (junc_flank_x + junc_short_x) / 2
         fig.add_trace(go.Scatter(
-            x=[ex1[1], mid_short, ex3[0]], y=[-2.4, -3.4, -2.4],
+            x=[junc_flank_x, mid_short, junc_short_x], y=[-2.4, -3.4, -2.4],
             mode="lines+text", line=dict(color=color_exc_arc, width=3),
             text=["", f"Short 3' Reads: {exc_counts}", ""],
             textposition="bottom center", name="Distal 3' Splice Junction"
@@ -276,6 +422,9 @@ def plot_exon_structure(
 
     else:
         # Default: SE (Skipped Exon / Cassette Exon)
+        ex1 = coord_data["ex1"]
+        ex2 = coord_data["ex2"]
+        ex3 = coord_data["ex3"]
         x_min = ex1[0] - 250
         x_max = ex3[1] + 250
 
@@ -317,7 +466,7 @@ def plot_exon_structure(
 
     # Track Labels & Title layout
     tick_inclusion = f"Inclusion Isoform ({event})" if event != "MXE" else "Isoform 1 (Exon 2A)"
-    tick_exclusion = f"Exclusion Isoform" if event != "MXE" else "Isoform 2 (Exon 2B)"
+    tick_exclusion = "Exclusion Isoform" if event != "MXE" else "Isoform 2 (Exon 2B)"
 
     fig.update_layout(
         title=None,
@@ -342,4 +491,3 @@ def plot_exon_structure(
     )
 
     return fig
-

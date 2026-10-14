@@ -90,7 +90,9 @@ def load_rmats_data(
             if "delta_psi" not in df.columns:
                 df = df.with_columns(pl.lit(0.0).alias("delta_psi"))
             else:
-                df = df.with_columns(pl.col("delta_psi").cast(pl.Float64, strict=False).fill_null(0.0))
+                # rMATS defines IncLevelDifference = Sample1 (Control) - Sample2 (Treatment).
+                # To align with universal standard ΔPSI = Treatment − Control, invert the sign:
+                df = df.with_columns((-pl.col("delta_psi").cast(pl.Float64, strict=False).fill_null(0.0)).alias("delta_psi"))
 
             if "as_fdr" not in df.columns:
                 df = df.with_columns(pl.lit(1.0).alias("as_fdr"))

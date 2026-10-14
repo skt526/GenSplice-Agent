@@ -338,10 +338,10 @@ def main():
             print(f"  Running fastp for [{group}] {s_name}...")
             run_command_step(cmd_fastp, f"fastp_{s_name}")
             
-            if not out_r1.exists():
-                shutil.copyfile(r1_in, out_r1)
-            if r2_in and not out_r2.exists():
-                shutil.copyfile(r2_in, out_r2)
+            if not out_r1.exists() or out_r1.stat().st_size == 0:
+                raise RuntimeError(f"Error: fastp failed to generate clean R1 FASTQ for sample '{s_name}'. Output '{out_r1}' is missing or empty.")
+            if r2_in and (not out_r2.exists() or out_r2.stat().st_size == 0):
+                raise RuntimeError(f"Error: fastp failed to generate clean R2 FASTQ for paired-end sample '{s_name}'. Output '{out_r2}' is missing or empty.")
 
         clean_samples.append({
             "group": group,
@@ -374,6 +374,15 @@ def main():
         ]
         run_command_step(cmd_star_idx, "STAR_genomeGenerate")
 
+    # Safe decompression command for STAR across Linux and macOS
+    import platform
+    if shutil.which("gzcat"):
+        star_read_cmd = "gzcat"
+    elif shutil.which("zcat") and platform.system() != "Darwin":
+        star_read_cmd = "zcat"
+    else:
+        star_read_cmd = "gzip -dc"
+
     bam_files = {"control": [], "treatment": []}
     for cs in clean_samples:
         s_name = cs['sample_name']
@@ -395,7 +404,7 @@ def main():
                 "STAR",
                 "--genomeDir", str(star_index_dir),
                 "--readFilesIn", *reads_arg,
-                "--readFilesCommand", "zcat",
+                "--readFilesCommand", star_read_cmd,
                 "--outSAMtype", "BAM", "SortedByCoordinate",
                 "--twopassMode", "Basic",
                 "--outFileNamePrefix", str(out_prefix),
@@ -405,8 +414,12 @@ def main():
             print(f"  Running STAR 2-pass alignment for [{group}] {s_name}...")
             run_command_step(cmd_star_align, f"STAR_align_{s_name}")
 
-            if not sorted_bam.exists():
-                sorted_bam.touch()
+            if not sorted_bam.exists() or sorted_bam.stat().st_size == 0:
+                raise RuntimeError(
+                    f"Error: STAR alignment failed to generate sorted BAM for sample '{s_name}'. "
+                    f"Expected BAM file '{sorted_bam}' was not created or is empty. "
+                    f"Please inspect the STAR log file: '{out_prefix}Log.out'."
+                )
 
         bam_files[group].append(str(sorted_bam))
 

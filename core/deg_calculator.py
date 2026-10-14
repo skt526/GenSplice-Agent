@@ -37,9 +37,15 @@ def run_deg_analysis(feature_counts_path: str, control_bams: list, treatment_bam
     treatment_cols = [col for col in count_cols if any(os.path.basename(b) in col for b in treatment_bams)]
 
     if not control_cols or not treatment_cols:
-        half = len(count_cols) // 2
-        control_cols = list(count_cols[:half])
-        treatment_cols = list(count_cols[half:])
+        raise RuntimeError(
+            f"Error: Failed to match BAM sample filenames to featureCounts count matrix columns.\n"
+            f"  Control BAMs looked for: {[os.path.basename(b) for b in control_bams]}\n"
+            f"  Treatment BAMs looked for: {[os.path.basename(b) for b in treatment_bams]}\n"
+            f"  Matched Control columns ({len(control_cols)}): {control_cols}\n"
+            f"  Matched Treatment columns ({len(treatment_cols)}): {treatment_cols}\n"
+            f"  Available featureCounts columns: {list(count_cols)}\n"
+            f"  Please ensure BAM names match the sample columns quantified by featureCounts."
+        )
 
     # Independent Expression Filtering: Filter unexpressed / low-count background noise genes (total raw counts >= 10)
     all_sample_cols = control_cols + treatment_cols

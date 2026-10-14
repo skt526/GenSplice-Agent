@@ -1,38 +1,67 @@
 """
 GenSplice-Agent GO Term & KEGG Pathway Enrichment Module
-Provides real-time dynamic enrichment analysis using gseapy / Enrichr API.
+Provides offline local GMT enrichment (ORA) or dynamic Enrichr analysis via gseapy.
 Enforces strict scientific data integrity: NO synthetic or mock enrichment data.
 """
 
+import os
+import glob
 import pandas as pd
 import numpy as np
 
-# Cache dict to prevent redundant API calls
+# Cache dict to prevent redundant calculations/API calls
 _ENRICHMENT_CACHE = {}
 
-def fetch_enrichment(gene_list: list[str], gene_sets: list[str], top_n: int = 10) -> pd.DataFrame:
+def find_local_gmt_file(keyword: str) -> str | None:
     """
-    Fetches real enrichment results for a list of gene symbols from specified gene_sets via gseapy/Enrichr.
-    Strictly returns genuine biological enrichment. If the API is offline or query fails,
-    returns an empty DataFrame and emits a clear notice without fabricating fake pathway data.
+    Searches for local GMT files matching keyword (e.g. 'GO', 'KEGG')
+    in inputs/genesets/, inputs/, references/, or project root.
+    """
+    for search_dir in ["inputs/genesets", "inputs", "references", "."]:
+        if os.path.exists(search_dir):
+            for f in glob.glob(os.path.join(search_dir, "*.gmt")):
+                base = os.path.basename(f).upper()
+                if keyword.upper() in base:
+                    return f
+    return None
+
+def fetch_enrichment(
+    gene_list: list[str],
+    gene_sets: list[str] | str,
+    top_n: int = 10,
+    local_gmt_path: str = None
+) -> pd.DataFrame:
+    """
+    Fetches real enrichment results for a list of gene symbols from specified gene_sets via gseapy.
+    Prioritizes local offline GMT files if specified or found locally on disk, ensuring 100% offline execution.
+    If the API is offline and no local GMT is provided, returns an empty DataFrame without fabricating fake data.
     """
     clean_genes = [str(g).strip().upper() for g in gene_list if g and str(g).strip() and str(g).upper() != "NAN"]
     clean_genes = sorted(list(set(clean_genes)))
-    
+
     empty_df = pd.DataFrame(columns=["Term", "Overlap", "P-value", "Adjusted P-value", "Combined Score", "Genes", "Gene_set", "log_p"])
-    
+
     if not clean_genes:
         return empty_df
-        
-    cache_key = (tuple(clean_genes), tuple(sorted(gene_sets)), top_n)
+
+    # Resolve gene_sets: check if local GMT path is available
+    resolved_gene_sets = gene_sets
+    if local_gmt_path and os.path.exists(local_gmt_path):
+        resolved_gene_sets = local_gmt_path
+    elif isinstance(gene_sets, list) and len(gene_sets) == 1 and os.path.exists(gene_sets[0]):
+        resolved_gene_sets = gene_sets[0]
+    elif isinstance(gene_sets, str) and os.path.exists(gene_sets):
+        resolved_gene_sets = gene_sets
+
+    cache_key = (tuple(clean_genes), str(resolved_gene_sets), top_n)
     if cache_key in _ENRICHMENT_CACHE:
         return _ENRICHMENT_CACHE[cache_key]
-        
+
     try:
         import gseapy as gp
         enr = gp.enrichr(
             gene_list=clean_genes,
-            gene_sets=gene_sets,
+            gene_sets=resolved_gene_sets,
             outdir=None,
             no_plot=True
         )
@@ -47,8 +76,7 @@ def fetch_enrichment(gene_list: list[str], gene_sets: list[str], top_n: int = 10
     except ImportError:
         print("  [Warning] gseapy is not installed. Genuine enrichment analysis unavailable.")
     except Exception as e:
-        print(f"  [Warning] Enrichr API query failed: {e}. Network offline or server unresponsive.")
+        print(f"  [Warning] Enrichment query failed ({e}). If running offline, provide a local GMT file.")
 
-    print("  [Notice] No mock enrichment will be generated; strictly returning genuine results.")
     _ENRICHMENT_CACHE[cache_key] = empty_df
     return empty_df

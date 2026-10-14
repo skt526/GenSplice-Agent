@@ -217,15 +217,25 @@ def export_html_report(
             entry = {
                 "gene_symbol": sym_clean,
                 "event_type": ev,
-                "coordinates": coords if coords and coords != "N/A" else f"{c_info['chrom']}:{c_info['ex1'][0]}-{c_info['ex1'][1]}:{c_info['ex2'][0]}-{c_info['ex2'][1]}:{c_info['ex3'][0]}-{c_info['ex3'][1]}",
+                "coordinates": coords if coords and coords != "N/A" else "N/A",
                 "chrom": c_info["chrom"],
                 "delta_psi": dpsi,
                 "inc_counts": inc_c,
                 "exc_counts": exc_c,
-                "ex1": list(c_info["ex1"]),
-                "ex2": list(c_info["ex2"]),
-                "ex3": list(c_info["ex3"]),
-                "nums": c_info.get("nums", [])
+                "valid": c_info.get("valid", False),
+                "reason": c_info.get("reason", ""),
+                "nums": c_info.get("nums", []),
+                "ex1": list(c_info.get("ex1", (0, 0))),
+                "ex2": list(c_info.get("ex2", (0, 0))),
+                "ex3": list(c_info.get("ex3", (0, 0))),
+                "ex2a": list(c_info["ex2a"]) if "ex2a" in c_info else None,
+                "ex2b": list(c_info["ex2b"]) if "ex2b" in c_info else None,
+                "ex_flank": list(c_info["ex_flank"]) if "ex_flank" in c_info else None,
+                "ex_long": list(c_info["ex_long"]) if "ex_long" in c_info else None,
+                "ex_short": list(c_info["ex_short"]) if "ex_short" in c_info else None,
+                "ex_core": list(c_info["ex_core"]) if "ex_core" in c_info else None,
+                "ex_ext": list(c_info["ex_ext"]) if "ex_ext" in c_info else None,
+                "ri_intron": list(c_info["ri_intron"]) if "ri_intron" in c_info else None
             }
             if sym_upper not in sashimi_events_map:
                 sashimi_events_map[sym_upper] = []
@@ -313,53 +323,27 @@ def export_html_report(
             "delta_psi": float(top_delta_psi),
             "inc_counts": top_inc_counts,
             "exc_counts": top_exc_counts,
-            "ex1": list(c_info["ex1"]),
-            "ex2": list(c_info["ex2"]),
-            "ex3": list(c_info["ex3"]),
+            "valid": c_info.get("valid", False),
+            "reason": c_info.get("reason", ""),
             "nums": c_info.get("nums", []),
+            "ex1": list(c_info.get("ex1", (0, 0))),
+            "ex2": list(c_info.get("ex2", (0, 0))),
+            "ex3": list(c_info.get("ex3", (0, 0))),
+            "ex2a": list(c_info["ex2a"]) if "ex2a" in c_info else None,
+            "ex2b": list(c_info["ex2b"]) if "ex2b" in c_info else None,
+            "ex_flank": list(c_info["ex_flank"]) if "ex_flank" in c_info else None,
+            "ex_long": list(c_info["ex_long"]) if "ex_long" in c_info else None,
+            "ex_short": list(c_info["ex_short"]) if "ex_short" in c_info else None,
+            "ex_core": list(c_info["ex_core"]) if "ex_core" in c_info else None,
+            "ex_ext": list(c_info["ex_ext"]) if "ex_ext" in c_info else None,
+            "ri_intron": list(c_info["ri_intron"]) if "ri_intron" in c_info else None,
             "event_index": 0
         }
         sashimi_dict[top_gene_symbol] = entry
         sashimi_dict[top_gene_symbol.upper()] = entry
         sashimi_events_map[top_gene_symbol.upper()] = [entry]
 
-    if top_gene_symbol and top_gene_symbol.upper() not in replicate_profiles_map:
-        ctrl_psi_val = round(0.5 + top_delta_psi / 2.0, 4) if top_delta_psi < 0 else round(0.5 - top_delta_psi / 2.0, 4)
-        treat_psi_val = round(0.5 - top_delta_psi / 2.0, 4) if top_delta_psi < 0 else round(0.5 + top_delta_psi / 2.0, 4)
-        ctrl_s_entry = {
-            "sample_id": "Control_Rep1",
-            "group": "Control",
-            "psi": ctrl_psi_val,
-            "psi_pct": round(ctrl_psi_val * 100, 1),
-            "ijc": top_inc_counts,
-            "sjc": top_exc_counts,
-            "total_reads": top_inc_counts + top_exc_counts,
-            "diff_from_mean": 0.0
-        }
-        treat_s_entry = {
-            "sample_id": "Treatment_Rep1",
-            "group": "Treatment",
-            "psi": treat_psi_val,
-            "psi_pct": round(treat_psi_val * 100, 1),
-            "ijc": top_inc_counts,
-            "sjc": top_exc_counts,
-            "total_reads": top_inc_counts + top_exc_counts,
-            "diff_from_mean": 0.0
-        }
-        replicate_profiles_map[top_gene_symbol.upper()] = [{
-            "gene_symbol": top_gene_symbol,
-            "event_type": top_event,
-            "coordinates": top_coords,
-            "delta_psi": float(top_delta_psi),
-            "as_fdr": 0.001,
-            "as_pvalue": 0.0001,
-            "ctrl_mean_psi": ctrl_s_entry["psi"],
-            "treat_mean_psi": treat_s_entry["psi"],
-            "concordance": "Consistent",
-            "ctrl_samples": [ctrl_s_entry],
-            "treat_samples": [treat_s_entry],
-            "event_index": 0
-        }]
+    # No synthetic replicate fallbacks: if an event lacks replicate data, it is faithfully omitted from replicateProfilesMap
 
     sashimi_data_json = json.dumps(sashimi_dict)
     sashimi_events_json = json.dumps(sashimi_events_map)
@@ -468,9 +452,9 @@ def export_html_report(
                             gene_pathway_map[g_clean][key].append(term)
     gene_pathway_json = json.dumps(gene_pathway_map)
 
-    # 11. Annotate candidate splicing target events using real GTF CDS structure
+    # 11. Annotate candidate splicing target events using real GTF CDS structure and FASTA
     isoform_source_df = target_candidates
-    isoform_df = annotate_isoform_events(isoform_source_df, gtf_path=gtf_path)
+    isoform_df = annotate_isoform_events(isoform_source_df, gtf_path=gtf_path, fasta_path=fasta_path)
 
     isoform_rows_list = []
     isoform_records_list = []
@@ -482,7 +466,8 @@ def export_html_report(
 
         if top_sym_upper and gene_sym_upper == top_sym_upper:
             nmd_badge_style = "background:#FEF2F2; color:#EF4444; border:1px solid #EF4444;" if "NMD Sensitive" in str(r['nmd_prediction']) else "background:#EFF6FF; color:#2563EB; border:1px solid #3B82F6;"
-            risk_badge_style = "background:#FEF2F2; color:#DC2626; border:1px solid #EF4444; font-weight:800;" if "High" in str(r['impairment_tier']) else ("background:#FFFBEB; color:#D97706; border:1px solid #F59E0B; font-weight:800;" if "Moderate" in str(r['impairment_tier']) else "background:#F0FDF4; color:#16A34A; border:1px solid #22C55E; font-weight:800;")
+            tier_str = str(r.get('impairment_tier', ''))
+            risk_badge_style = "background:#FEF2F2; color:#DC2626; border:1px solid #EF4444; font-weight:800;" if ("LoF" in tier_str or "Sensitive" in tier_str) else ("background:#FFFBEB; color:#D97706; border:1px solid #F59E0B; font-weight:800;" if ("Frame-Shift" in tier_str or "Truncated" in tier_str or "Aberrant" in tier_str) else "background:#EFF6FF; color:#2563EB; border:1px solid #3B82F6; font-weight:800;")
             isoform_rows_list.append(f"""
                 <tr class="isoform-data-row" data-gene="{gene_sym_upper}">
                     <td><b>{gene_sym}</b></td>
@@ -907,8 +892,8 @@ def export_html_report(
                 <thead>
                     <tr>
                         <th>Gene</th>
-                        <th>Functional Impairment Priority (0–100)</th>
-                        <th>Primary Dysfunction Cause</th>
+                        <th>Coding Impact & LoF Classification</th>
+                        <th>Molecular Consequence</th>
                         <th>Event Type</th>
                         <th>Transcript ID</th>
                         <th>Coordinates</th>
@@ -916,8 +901,8 @@ def export_html_report(
                         <th>Log₂FC</th>
                         <th>CDS Reading Frame</th>
                         <th>PTC & NMD Status</th>
-                        <th>Protein Domain Impact</th>
-                        <th>Localization Consequence</th>
+                        <th>Exon Segment</th>
+                        <th>Cellular Consequence</th>
                     </tr>
                 </thead>
                 <tbody id="isoform-table-body">
@@ -1468,29 +1453,52 @@ def export_html_report(
             const exc_counts = (info.exc_counts !== undefined && info.exc_counts !== null) ? info.exc_counts : 0;
 
             let chrom = info.chrom || "chr1";
-            let ex1 = info.ex1, ex2 = info.ex2, ex3 = info.ex3;
-            if (!ex1 || !ex2 || !ex3) {{
+            let nums = info.nums || [];
+            if (!nums || nums.length === 0) {{
                 const coords = info.coordinates || "";
                 const mChr = coords.match(/(chr[0-9XYM]+)/i);
                 if (mChr) chrom = mChr[1].toLowerCase();
-                
-                const nums = (coords.match(/\\d+/g) || []).map(Number);
-                if (nums.length >= 6) {{
-                    ex1 = [nums[0], nums[1]];
-                    ex2 = [nums[2], nums[3]];
-                    ex3 = [nums[4], nums[5]];
-                }}
+                const coordClean = coords.replace(/^(chr[0-9XYM_]+):?/i, '');
+                nums = (coordClean.match(/\\d+/g) || []).map(Number);
             }}
 
-            if (!ex1 || !ex2 || !ex3 || (ex1[0] === 0 && ex1[1] === 0)) {{
-                Plotly.react(sashimiDiv, [], {{
-                    title: `<b>Genomic exon coordinates incomplete or unavailable for ${{symbol}} (${{eventType}})</b><br><span style="color:#64748B; font-size:12px;">Provided coordinates: ${{info.coordinates || 'N/A'}}</span>`,
-                    paper_bgcolor: "#FFFFFF", plot_bgcolor: "#F8FAFC",
-                    xaxis: {{ showgrid: false, showticklabels: false }},
-                    yaxis: {{ showgrid: false, showticklabels: false }},
-                    height: 260
-                }});
-                return;
+            // Strict coordinate completeness validation without fabrication
+            if (eventType === "MXE") {{
+                if (!nums || nums.length < 8) {{
+                    Plotly.react(sashimiDiv, [], {{
+                        title: `<b>Genomic exon coordinates incomplete for ${{symbol}} (MXE)</b><br><span style="color:#DC2626; font-size:12px;">Found ${{nums ? nums.length : 0}}/8 coordinates. MXE requires 8 coordinates (upstream, 1st exon, 2nd exon, downstream).</span><br><span style="color:#64748B; font-size:11px;">Provided coordinates: ${{info.coordinates || 'N/A'}}</span>`,
+                        paper_bgcolor: "#FFFFFF", plot_bgcolor: "#F8FAFC",
+                        xaxis: {{ showgrid: false, showticklabels: false }},
+                        yaxis: {{ showgrid: false, showticklabels: false }},
+                        height: 260
+                    }});
+                    return;
+                }}
+            }} else if (eventType === "A5SS" || eventType === "A3SS") {{
+                if (!nums || nums.length < 6 || (nums[3] - nums[2]) <= (nums[5] - nums[4])) {{
+                    const reason = (!nums || nums.length < 6)
+                        ? `Found ${{nums ? nums.length : 0}}/6 coordinates. Flanking, long exon, and short exon coordinates required.`
+                        : `Long exon (${{nums[3]-nums[2]}} bp) is not longer than short exon (${{nums[5]-nums[4]}} bp).`;
+                    Plotly.react(sashimiDiv, [], {{
+                        title: `<b>Genomic exon coordinates incomplete or inconsistent for ${{symbol}} (${{eventType}})</b><br><span style="color:#DC2626; font-size:12px;">${{reason}}</span><br><span style="color:#64748B; font-size:11px;">Provided coordinates: ${{info.coordinates || 'N/A'}}</span>`,
+                        paper_bgcolor: "#FFFFFF", plot_bgcolor: "#F8FAFC",
+                        xaxis: {{ showgrid: false, showticklabels: false }},
+                        yaxis: {{ showgrid: false, showticklabels: false }},
+                        height: 260
+                    }});
+                    return;
+                }}
+            }} else {{
+                if (!nums || nums.length < 6) {{
+                    Plotly.react(sashimiDiv, [], {{
+                        title: `<b>Genomic exon coordinates incomplete for ${{symbol}} (${{eventType}})</b><br><span style="color:#DC2626; font-size:12px;">Found ${{nums ? nums.length : 0}}/6 coordinates.</span><br><span style="color:#64748B; font-size:11px;">Provided coordinates: ${{info.coordinates || 'N/A'}}</span>`,
+                        paper_bgcolor: "#FFFFFF", plot_bgcolor: "#F8FAFC",
+                        xaxis: {{ showgrid: false, showticklabels: false }},
+                        yaxis: {{ showgrid: false, showticklabels: false }},
+                        height: 260
+                    }});
+                    return;
+                }}
             }}
 
             const color_constitutive = "#2563EB";
@@ -1520,37 +1528,40 @@ def export_html_report(
                 }});
             }}
 
-            let x_min = ex1[0] - 250;
-            let x_max = ex3[1] + 250;
+            let x_min = 0;
+            let x_max = 1000;
             let tick_inc = `Inclusion Isoform (${{eventType}})`;
             let tick_exc = `Exclusion Isoform`;
 
             if (eventType === "RI") {{
-                x_min = ex1[0] - 250;
-                x_max = ex2[1] + 250;
+                const ex1 = info.ex1 || [nums[0], nums[1]];
+                const ex3 = info.ex3 || [nums[4], nums[5]];
+                const intron = info.ri_intron || [Math.min(ex1[1], ex3[0]), Math.max(ex1[1], ex3[0])];
+                x_min = Math.min(ex1[0], ex3[0]) - 250;
+                x_max = Math.max(ex1[1], ex3[1]) + 250;
                 tick_inc = "Inclusion (Retained Intron)";
                 tick_exc = "Exclusion (Spliced Intron)";
 
-                traces.push({{ x: [ex1[0], ex2[1]], y: [2, 2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
-                traces.push({{ x: [ex1[0], ex2[1]], y: [-2, -2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
+                traces.push({{ x: [ex1[0], ex3[1]], y: [2, 2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
+                traces.push({{ x: [ex1[0], ex3[1]], y: [-2, -2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
 
                 addBox(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Exon 1 (Upstream)");
-                addBox(ex1[1], ex2[0], 2, 0.5, color_retained, "Retained Intron Block", `<b>Retained Intron Block</b><br>Span: ${{chrom}}:${{ex1[1].toLocaleString()}}-${{ex2[0].toLocaleString()}}<br>Status: Intron retained in mRNA`);
-                addBox(ex2[0], ex2[1], 2, 0.8, color_constitutive, "Exon 2 (Downstream)");
+                addBox(intron[0], intron[1], 2, 0.5, color_retained, "Retained Intron Block", `<b>Retained Intron Block</b><br>Span: ${{chrom}}:${{intron[0].toLocaleString()}}-${{intron[1].toLocaleString()}}<br>Status: Intron retained in mRNA`);
+                addBox(ex3[0], ex3[1], 2, 0.8, color_constitutive, "Exon 2 (Downstream)");
 
                 traces.push({{
-                    x: [(ex1[1] + ex2[0]) / 2], y: [2.7],
+                    x: [(intron[0] + intron[1]) / 2], y: [2.7],
                     mode: "text", text: [`Retained Intron Reads: ${{inc_counts}}`],
                     textposition: "top center", textfont: {{ color: "#D97706", size: 12, family: "Arial Black" }},
                     name: "Intron Retention Signal"
                 }});
 
                 addBox(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Exon 1 (Upstream)");
-                addBox(ex2[0], ex2[1], -2, 0.8, color_constitutive, "Exon 2 (Downstream)");
+                addBox(ex3[0], ex3[1], -2, 0.8, color_constitutive, "Exon 2 (Downstream)");
 
-                const mid_ri = (ex1[1] + ex2[0]) / 2;
+                const mid_ri = (ex1[1] + ex3[0]) / 2;
                 traces.push({{
-                    x: [ex1[1], mid_ri, ex2[0]], y: [-2.4, -3.5, -2.4],
+                    x: [ex1[1], mid_ri, ex3[0]], y: [-2.4, -3.5, -2.4],
                     mode: "lines+text", line: {{ color: color_exc_arc, width: 3.5 }},
                     text: ["", `Spliced Intron Reads: ${{exc_counts}}`, ""],
                     textposition: "bottom center", textfont: {{ color: color_exc_arc, size: 11, family: "Arial Bold" }},
@@ -1558,16 +1569,19 @@ def export_html_report(
                 }});
 
             }} else if (eventType === "MXE") {{
-                const ex2a = ex2;
-                const gap = Math.round((ex3[0] - ex2a[1]) / 3);
-                const ex2b_len = ex2a[1] - ex2a[0];
-                const ex2b = [ex2a[1] + gap, ex2a[1] + gap + ex2b_len];
+                const ex1 = info.ex1 || [nums[0], nums[1]];
+                const ex2a = info.ex2a || [nums[2], nums[3]];
+                const ex2b = info.ex2b || [nums[4], nums[5]];
+                const ex3 = info.ex3 || [nums[6], nums[7]];
+                x_min = Math.min(ex1[0], ex2a[0], ex2b[0], ex3[0]) - 250;
+                x_max = Math.max(ex1[1], ex2a[1], ex2b[1], ex3[1]) + 250;
                 tick_inc = "Isoform 1 (Exon 2A)";
                 tick_exc = "Isoform 2 (Exon 2B)";
 
                 traces.push({{ x: [ex1[0], ex3[1]], y: [2, 2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
                 traces.push({{ x: [ex1[0], ex3[1]], y: [-2, -2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
 
+                // Top Track: Exon 1 -> Exon 2A -> Exon 3
                 addBox(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Exon 1");
                 addBox(ex2a[0], ex2a[1], 2, 0.8, color_alt, "Exon 2A (Isoform 1)");
                 addBox(ex3[0], ex3[1], 2, 0.8, color_constitutive, "Exon 3");
@@ -1586,6 +1600,7 @@ def export_html_report(
                     name: "Junction 2A -> 3"
                 }});
 
+                // Bottom Track: Exon 1 -> Exon 2B -> Exon 3
                 addBox(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Exon 1");
                 addBox(ex2b[0], ex2b[1], -2, 0.8, color_mxe_b, "Exon 2B (Isoform 2)");
                 addBox(ex3[0], ex3[1], -2, 0.8, color_constitutive, "Exon 3");
@@ -1605,66 +1620,90 @@ def export_html_report(
                 }});
 
             }} else if (eventType === "A5SS") {{
-                const ext_len = Math.max(80, Math.round((ex1[1] - ex1[0]) * 0.6));
-                const ex1_long = [ex1[0], ex1[1] + ext_len];
-                const ex2_down = ex3;
-                x_max = ex2_down[1] + 250;
+                const ex_flank = info.ex_flank || [nums[0], nums[1]];
+                const ex_long = info.ex_long || [nums[2], nums[3]];
+                const ex_short = info.ex_short || [nums[4], nums[5]];
+                let core = info.ex_core || [ex_short[0], ex_short[1]];
+                let ext = info.ex_ext;
+                if (!ext) {{
+                    if (ex_long[0] === ex_short[0]) ext = [ex_short[1], ex_long[1]];
+                    else if (ex_long[1] === ex_short[1]) ext = [ex_long[0], ex_short[0]];
+                    else ext = [Math.min(ex_long[0], ex_short[0]), Math.max(ex_long[1], ex_short[1])];
+                }}
+                x_min = Math.min(ex_flank[0], ex_long[0]) - 250;
+                x_max = Math.max(ex_flank[1], ex_long[1]) + 250;
                 tick_inc = "Long Isoform (Distal 5' Donor)";
                 tick_exc = "Short Isoform (Proximal 5' Donor)";
 
-                traces.push({{ x: [ex1[0], ex2_down[1]], y: [2, 2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
-                traces.push({{ x: [ex1[0], ex2_down[1]], y: [-2, -2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
+                traces.push({{ x: [Math.min(core[0], ex_flank[0]), Math.max(core[1], ex_flank[1])], y: [2, 2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
+                traces.push({{ x: [Math.min(core[0], ex_flank[0]), Math.max(core[1], ex_flank[1])], y: [-2, -2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
 
-                addBox(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Core Exon 1");
-                addBox(ex1[1], ex1_long[1], 2, 0.8, color_alt, "Alt 5' Extension", "<b>Alternative 5' Extension</b><br>Distal splice donor site");
-                addBox(ex2_down[0], ex2_down[1], 2, 0.8, color_constitutive, "Exon 2 (Downstream)");
+                addBox(core[0], core[1], 2, 0.8, color_constitutive, "Core Exon");
+                addBox(ext[0], ext[1], 2, 0.8, color_alt, "Alt 5' Extension", `<b>Alternative 5' Extension</b><br>Span: ${{chrom}}:${{ext[0].toLocaleString()}}-${{ext[1].toLocaleString()}}<br>Distal splice donor`);
+                addBox(ex_flank[0], ex_flank[1], 2, 0.8, color_constitutive, "Flanking Exon");
 
-                const mid_long = (ex1_long[1] + ex2_down[0]) / 2;
+                const junc_long_x = ex_flank[0] > Math.max(core[1], ext[1]) ? Math.max(core[1], ext[1]) : Math.min(core[0], ext[0]);
+                const junc_flank_x = ex_flank[0] > Math.max(core[1], ext[1]) ? ex_flank[0] : ex_flank[1];
+                const mid_long = (junc_long_x + junc_flank_x) / 2;
                 traces.push({{
-                    x: [ex1_long[1], mid_long, ex2_down[0]], y: [2.4, 3.3, 2.4],
+                    x: [junc_long_x, mid_long, junc_flank_x], y: [2.4, 3.3, 2.4],
                     mode: "lines+text", line: {{ color: color_inc_arc, width: 3 }},
                     text: ["", `Long 5' Reads: ${{inc_counts}}`, ""],
                     textposition: "top center", name: "Distal 5' Splice Junction"
                 }});
 
-                addBox(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Core Exon 1");
-                addBox(ex2_down[0], ex2_down[1], -2, 0.8, color_constitutive, "Exon 2 (Downstream)");
+                addBox(core[0], core[1], -2, 0.8, color_constitutive, "Core Exon");
+                addBox(ex_flank[0], ex_flank[1], -2, 0.8, color_constitutive, "Flanking Exon");
 
-                const mid_short = (ex1[1] + ex2_down[0]) / 2;
+                const junc_short_x = ex_flank[0] > core[1] ? core[1] : core[0];
+                const mid_short = (junc_short_x + junc_flank_x) / 2;
                 traces.push({{
-                    x: [ex1[1], mid_short, ex2_down[0]], y: [-2.4, -3.4, -2.4],
+                    x: [junc_short_x, mid_short, junc_flank_x], y: [-2.4, -3.4, -2.4],
                     mode: "lines+text", line: {{ color: color_exc_arc, width: 3 }},
                     text: ["", `Short 5' Reads: ${{exc_counts}}`, ""],
                     textposition: "bottom center", name: "Proximal 5' Splice Junction"
                 }});
 
             }} else if (eventType === "A3SS") {{
-                const ext_len = Math.max(80, Math.round((ex3[1] - ex3[0]) * 0.5));
-                const ex2_long = [ex3[0] - ext_len, ex3[1]];
+                const ex_flank = info.ex_flank || [nums[0], nums[1]];
+                const ex_long = info.ex_long || [nums[2], nums[3]];
+                const ex_short = info.ex_short || [nums[4], nums[5]];
+                let core = info.ex_core || [ex_short[0], ex_short[1]];
+                let ext = info.ex_ext;
+                if (!ext) {{
+                    if (ex_long[0] === ex_short[0]) ext = [ex_short[1], ex_long[1]];
+                    else if (ex_long[1] === ex_short[1]) ext = [ex_long[0], ex_short[0]];
+                    else ext = [Math.min(ex_long[0], ex_short[0]), Math.max(ex_long[1], ex_short[1])];
+                }}
+                x_min = Math.min(ex_flank[0], ex_long[0]) - 250;
+                x_max = Math.max(ex_flank[1], ex_long[1]) + 250;
                 tick_inc = "Long Isoform (Proximal 3' Acceptor)";
                 tick_exc = "Short Isoform (Distal 3' Acceptor)";
 
-                traces.push({{ x: [ex1[0], ex3[1]], y: [2, 2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
-                traces.push({{ x: [ex1[0], ex3[1]], y: [-2, -2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
+                traces.push({{ x: [Math.min(core[0], ex_flank[0]), Math.max(core[1], ex_flank[1])], y: [2, 2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
+                traces.push({{ x: [Math.min(core[0], ex_flank[0]), Math.max(core[1], ex_flank[1])], y: [-2, -2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
 
-                addBox(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Exon 1 (Upstream)");
-                addBox(ex2_long[0], ex3[0], 2, 0.8, color_alt, "Alt 3' Extension", "<b>Alternative 3' Extension</b><br>Proximal splice acceptor site");
-                addBox(ex3[0], ex3[1], 2, 0.8, color_constitutive, "Core Exon 2");
+                addBox(ex_flank[0], ex_flank[1], 2, 0.8, color_constitutive, "Flanking Exon");
+                addBox(ext[0], ext[1], 2, 0.8, color_alt, "Alt 3' Extension", `<b>Alternative 3' Extension</b><br>Span: ${{chrom}}:${{ext[0].toLocaleString()}}-${{ext[1].toLocaleString()}}<br>Proximal splice acceptor`);
+                addBox(core[0], core[1], 2, 0.8, color_constitutive, "Core Exon");
 
-                const mid_long3 = (ex1[1] + ex2_long[0]) / 2;
+                const junc_long_x = Math.min(core[0], ext[0]) > ex_flank[1] ? Math.min(core[0], ext[0]) : Math.max(core[1], ext[1]);
+                const junc_flank_x = Math.min(core[0], ext[0]) > ex_flank[1] ? ex_flank[1] : ex_flank[0];
+                const mid_long = (junc_long_x + junc_flank_x) / 2;
                 traces.push({{
-                    x: [ex1[1], mid_long3, ex2_long[0]], y: [2.4, 3.3, 2.4],
+                    x: [junc_flank_x, mid_long, junc_long_x], y: [2.4, 3.3, 2.4],
                     mode: "lines+text", line: {{ color: color_inc_arc, width: 3 }},
                     text: ["", `Long 3' Reads: ${{inc_counts}}`, ""],
                     textposition: "top center", name: "Proximal 3' Splice Junction"
                 }});
 
-                addBox(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Exon 1 (Upstream)");
-                addBox(ex3[0], ex3[1], -2, 0.8, color_constitutive, "Core Exon 2");
+                addBox(ex_flank[0], ex_flank[1], -2, 0.8, color_constitutive, "Flanking Exon");
+                addBox(core[0], core[1], -2, 0.8, color_constitutive, "Core Exon");
 
-                const mid_short3 = (ex1[1] + ex3[0]) / 2;
+                const junc_short_x = core[0] > ex_flank[1] ? core[0] : core[1];
+                const mid_short = (junc_flank_x + junc_short_x) / 2;
                 traces.push({{
-                    x: [ex1[1], mid_short3, ex3[0]], y: [-2.4, -3.4, -2.4],
+                    x: [junc_flank_x, mid_short, junc_short_x], y: [-2.4, -3.4, -2.4],
                     mode: "lines+text", line: {{ color: color_exc_arc, width: 3 }},
                     text: ["", `Short 3' Reads: ${{exc_counts}}`, ""],
                     textposition: "bottom center", name: "Distal 3' Splice Junction"
@@ -2013,11 +2052,11 @@ def export_html_report(
                 ? "background:#FEF2F2; color:#EF4444; border:1px solid #EF4444;" 
                 : "background:#EFF6FF; color:#2563EB; border:1px solid #3B82F6;";
             const tier = r.impairment_tier || '';
-            const riskStyle = tier.includes("High") 
+            const riskStyle = (tier.includes("LoF") || tier.includes("Sensitive"))
                 ? "background:#FEF2F2; color:#DC2626; border:1px solid #EF4444; font-weight:800;" 
-                : (tier.includes("Moderate") 
+                : ((tier.includes("Frame-Shift") || tier.includes("Truncated") || tier.includes("Aberrant"))
                     ? "background:#FFFBEB; color:#D97706; border:1px solid #F59E0B; font-weight:800;" 
-                    : "background:#F0FDF4; color:#16A34A; border:1px solid #22C55E; font-weight:800;");
+                    : "background:#EFF6FF; color:#2563EB; border:1px solid #3B82F6; font-weight:800;");
             const dpsi = (r.delta_psi !== undefined && r.delta_psi !== null) ? Number(r.delta_psi).toFixed(3) : "0.000";
             const fc = (r.log2FoldChange !== undefined && r.log2FoldChange !== null) ? Number(r.log2FoldChange).toFixed(3) : "0.000";
             const fcColor = (r.log2FoldChange || 0) > 0 ? "#DC2626" : "#2563EB";
@@ -2135,7 +2174,7 @@ def export_html_report(
                 return;
             }}
 
-            const headers = ["Gene", "Impairment Tier", "Primary Dysfunction Cause", "Event Type", "Transcript ID", "Coordinates", "Delta PSI", "Log2FC", "CDS Frame", "PTC & NMD Status", "PTC Position", "Protein Domain Impact", "Localization Consequence"];
+            const headers = ["Gene", "Coding Impact & LoF Classification", "Molecular Consequence", "Event Type", "Transcript ID", "Coordinates", "Delta PSI", "Log2FC", "CDS Frame", "PTC & NMD Status", "PTC Position", "Exon Segment", "Cellular Consequence"];
             let csvContent = headers.join(",") + "\\n";
             activeRecords.forEach(r => {{
                 const row = [
