@@ -43,7 +43,20 @@ def load_rmats_data(
                 continue
 
         try:
-            df = pl.read_csv(filepath, separator="\t", ignore_errors=True, infer_schema_length=10000)
+            df = pl.read_csv(
+                filepath,
+                separator="\t",
+                ignore_errors=True,
+                infer_schema_length=10000,
+                schema_overrides={
+                    "chr": pl.Utf8, "Chr": pl.Utf8, "CHR": pl.Utf8,
+                    "GeneID": pl.Utf8, "gene_id": pl.Utf8,
+                    "geneSymbol": pl.Utf8, "strand": pl.Utf8,
+                    "IncLevel1": pl.Utf8, "IncLevel2": pl.Utf8,
+                    "IJC_SAMPLE_1": pl.Utf8, "SJC_SAMPLE_1": pl.Utf8,
+                    "IJC_SAMPLE_2": pl.Utf8, "SJC_SAMPLE_2": pl.Utf8
+                }
+            )
             if df.height == 0:
                 continue
 
@@ -103,7 +116,10 @@ def load_rmats_data(
                 df = df.with_columns(pl.col("as_fdr").alias("as_pvalue"))
 
             # Construct event-specific clean coordinate summary
-            chr_col = pl.col("chr").cast(pl.Utf8) if "chr" in df.columns else pl.lit("chr1")
+            chr_col = (
+                pl.col("chr").cast(pl.Utf8).str.strip_chars('"\'').fill_null("chr1")
+                if "chr" in df.columns else pl.lit("chr1")
+            )
             
             if event_type == "SE" and all(c in df.columns for c in ["upstreamES", "upstreamEE", "exonStart_0base", "exonEnd", "downstreamES", "downstreamEE"]):
                 coords_expr = pl.concat_str([

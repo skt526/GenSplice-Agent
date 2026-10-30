@@ -31,20 +31,43 @@ def run_deg_analysis(feature_counts_path: str, control_bams: list, treatment_bam
     df_counts = pd.read_csv(StringIO(''.join(lines)), sep='\t')
 
     gene_ids = df_counts['Geneid']
-    count_cols = df_counts.columns[6:]
+    count_cols = list(df_counts.columns[6:])
 
-    control_cols = [col for col in count_cols if any(os.path.basename(b) in col for b in control_bams)]
-    treatment_cols = [col for col in count_cols if any(os.path.basename(b) in col for b in treatment_bams)]
+    ctrl_basenames = [os.path.basename(b.strip()) for b in control_bams]
+    treat_basenames = [os.path.basename(b.strip()) for b in treatment_bams]
 
-    if not control_cols or not treatment_cols:
+    colliding_bams = set(ctrl_basenames) & set(treat_basenames)
+    if colliding_bams:
         raise RuntimeError(
-            f"Error: Failed to match BAM sample filenames to featureCounts count matrix columns.\n"
-            f"  Control BAMs looked for: {[os.path.basename(b) for b in control_bams]}\n"
-            f"  Treatment BAMs looked for: {[os.path.basename(b) for b in treatment_bams]}\n"
+            f"Error: Control and Treatment BAM filenames collide ({sorted(colliding_bams)}). "
+            f"Each replicate must have a distinct BAM filename so featureCounts columns remain unambiguous."
+        )
+
+    col_by_basename = {}
+    duplicate_matrix_basenames = set()
+    for col in count_cols:
+        bname = os.path.basename(str(col).strip().strip('"\''))
+        if bname in col_by_basename:
+            duplicate_matrix_basenames.add(bname)
+        col_by_basename[bname] = col
+
+    if duplicate_matrix_basenames:
+        raise RuntimeError(
+            f"Error: Duplicate sample basenames detected in featureCounts header: {sorted(duplicate_matrix_basenames)}."
+        )
+
+    control_cols = [col_by_basename[b] for b in ctrl_basenames if b in col_by_basename]
+    treatment_cols = [col_by_basename[b] for b in treat_basenames if b in col_by_basename]
+
+    if len(control_cols) != len(ctrl_basenames) or len(treatment_cols) != len(treat_basenames) or not control_cols or not treatment_cols:
+        raise RuntimeError(
+            f"Error: Failed to match all BAM sample filenames to featureCounts count matrix columns.\n"
+            f"  Control BAMs looked for ({len(ctrl_basenames)}): {ctrl_basenames}\n"
+            f"  Treatment BAMs looked for ({len(treat_basenames)}): {treat_basenames}\n"
             f"  Matched Control columns ({len(control_cols)}): {control_cols}\n"
             f"  Matched Treatment columns ({len(treatment_cols)}): {treatment_cols}\n"
-            f"  Available featureCounts columns: {list(count_cols)}\n"
-            f"  Please ensure BAM names match the sample columns quantified by featureCounts."
+            f"  Available featureCounts columns: {count_cols}\n"
+            f"  Please ensure BAM names exactly match the sample columns quantified by featureCounts."
         )
 
     # Independent Expression Filtering: Filter unexpressed / low-count background noise genes (total raw counts >= 10)
@@ -66,6 +89,9 @@ def run_deg_analysis(feature_counts_path: str, control_bams: list, treatment_bam
     }, index=counts_df.index)
 
     # Use PyDESeq2 if available and samples >= 2 per condition
+    if not PYDESEQ2_AVAILABLE and len(control_cols) >= 2 and len(treatment_cols) >= 2:
+        print("  Warning: PyDESeq2 is not installed in the active environment; falling back to log2(CPM + 1) t-test.")
+
     if PYDESEQ2_AVAILABLE and len(control_cols) >= 2 and len(treatment_cols) >= 2:
         try:
             print("  Running PyDESeq2 Size Factor Normalization & Dispersion Shrinkage...")
@@ -101,9 +127,9 @@ def run_deg_analysis(feature_counts_path: str, control_bams: list, treatment_bam
             print(f"  ✔ PyDESeq2 DEG analysis completed ({len(res_df)} quantified genes) -> {output_csv_path}")
             return
         except Exception as e:
-            print(f"  Warning: PyDESeq2 calculation encountered exception ({e}). Using standard fallback...")
+            print(f"  Warning: PyDESeq2 calculation encountered exception ({e}). Using log2(CPM + 1) fallback...")
 
-    # CPM Normalization & Robust DEG Calculation (Supports PyDESeq2, Multi-replicates Welch t-test, & Single-Sample Poisson Dispersion Model)
+    # CPM Normalization & Robust DEG Calculation (Supports PyDESeq2, Multi-replicates log2(CPM+1) t-test, & Single-Sample Poisson Dispersion Model)
     print("  Calculating CPM (Counts Per Million) Normalization...")
     ctrl_counts = df_counts[control_cols].values.astype(float)
     treat_counts = df_counts[treatment_cols].values.astype(float)
@@ -126,18 +152,20 @@ def run_deg_analysis(feature_counts_path: str, control_bams: list, treatment_bam
 
     from scipy import stats
 
-    pvals = []
     n_ctrl = len(control_cols)
     n_treat = len(treatment_cols)
 
     if n_ctrl >= 2 and n_treat >= 2:
-        print("  Running Welch t-test on CPM normalized counts...")
-        for i in range(len(df_counts)):
-            try:
-                _, p = stats.ttest_ind(ctrl_cpm[i], treat_cpm[i], equal_var=False)
-                pvals.append(p if not np.isnan(p) else 1.0)
-            except Exception:
-                pvals.append(1.0)
+        ctrl_log_cpm = np.log2(ctrl_cpm + 1.0)
+        treat_log_cpm = np.log2(treat_cpm + 1.0)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            if paired_samples and n_ctrl == n_treat:
+                print(f"  Running paired t-test on log2(CPM + 1) normalized counts ({n_ctrl} pairs)...")
+                _, pvals_raw = stats.ttest_rel(treat_log_cpm, ctrl_log_cpm, axis=1)
+            else:
+                print("  Running Welch t-test on log2(CPM + 1) normalized counts...")
+                _, pvals_raw = stats.ttest_ind(treat_log_cpm, ctrl_log_cpm, axis=1, equal_var=False)
+        pvals = np.where(np.isnan(pvals_raw), 1.0, np.clip(pvals_raw, 0.0, 1.0))
     else:
         # Single-sample (N=1 vs N=1) DEG model:
         # Uses Poisson variance + baseline biological dispersion (alpha=0.1) Z-score estimation

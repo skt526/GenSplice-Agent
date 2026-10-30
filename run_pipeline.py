@@ -194,9 +194,38 @@ def main():
     checkpoint_file_path = str(outputs_base_dir / "pipeline_checkpoint.json")
     status_log_path = str(outputs_base_dir / "pipeline_status.log")
 
-    has_existing_outputs = outputs_base_dir.exists() and any(outputs_base_dir.iterdir())
+    def _has_real_artifacts(base_dir: Path) -> bool:
+        if not base_dir.exists():
+            return False
+        for _, _, files in os.walk(base_dir):
+            for fname in files:
+                if fname not in (".gitkeep", ".DS_Store"):
+                    return True
+        return False
 
-    if has_existing_outputs and not args.keep_outputs:
+    def _clean_outputs_preserving_gitkeep(base_dir: Path):
+        if not base_dir.exists():
+            return
+        for root, dirs, files in os.walk(base_dir, topdown=False):
+            root_path = Path(root)
+            for fname in files:
+                if fname != ".gitkeep":
+                    try:
+                        (root_path / fname).unlink()
+                    except OSError:
+                        pass
+            for dname in dirs:
+                dpath = root_path / dname
+                if dpath not in (clean_fq_dir, aligned_bam_dir, deg_dir, rmats_dir):
+                    try:
+                        if not any(dpath.iterdir()):
+                            dpath.rmdir()
+                    except OSError:
+                        pass
+
+    has_existing_outputs = _has_real_artifacts(outputs_base_dir)
+
+    if not args.dry_run and has_existing_outputs and not args.keep_outputs:
         if not args.skip_confirmation:
             print(f"{RED}{BOLD}WARNING: Running GenSplice will reset the existing '{outputs_base_dir}/' directory.{RESET}")
             print(f"{YELLOW}{BOLD}Are you sure you want to proceed? [y/N]: {RESET}", end="")
@@ -205,14 +234,9 @@ def main():
                 print("Pipeline execution cancelled by user. Exiting...")
                 sys.exit(0)
 
-        # Reset outputs directory checkpoint
-        if os.path.exists(checkpoint_file_path):
-            try:
-                os.remove(checkpoint_file_path)
-            except Exception:
-                pass
+        _clean_outputs_preserving_gitkeep(outputs_base_dir)
 
-    checkpoint = {} if not args.keep_outputs else load_checkpoint(checkpoint_file_path)
+    checkpoint = {} if (args.dry_run or not args.keep_outputs) else load_checkpoint(checkpoint_file_path)
 
     def set_checkpoint(step_key: str, status: str = "COMPLETED", details: dict = None):
         update_checkpoint(step_key, status, details, checkpoint_file=checkpoint_file_path, status_log_file=status_log_path)
@@ -220,7 +244,7 @@ def main():
     # --------------------------------------------------------------------------
     # Step 1: Input Validation & Hardware Resource Allocation
     # --------------------------------------------------------------------------
-    print(f"\n{BOLD}[Step 1/5] Input Validation & Hardware Resource Allocation...{RESET}")
+    print(f"\n{BOLD}[Step 1/6] Input Validation & Hardware Resource Allocation...{RESET}")
     
     import math
     cpu_cores = os.cpu_count() or 4
@@ -295,7 +319,7 @@ def main():
     # --------------------------------------------------------------------------
     # Step 2: Quality Control & Trimming (fastp) with Checkpoint
     # --------------------------------------------------------------------------
-    print(f"\n{BOLD}[Step 2/5] Quality Control & Trimming (fastp)...{RESET}")
+    print(f"\n{BOLD}[Step 2/6] Quality Control & Trimming (fastp)...{RESET}")
     clean_samples = []
     fastp_json_paths = []
 
@@ -304,13 +328,14 @@ def main():
     for s in samples:
         s_name = s['sample_name']
         group = s['group']
+        unique_s_name = s_name if s_name.lower().startswith(f"{group.lower()}_") else f"{group}_{s_name}"
         r1_in = s['read1']
         r2_in = s['read2']
 
-        out_r1 = clean_fq_dir / f"{s_name}_clean_1.fq.gz"
-        out_r2 = clean_fq_dir / f"{s_name}_clean_2.fq.gz"
-        html_report = clean_fq_dir / f"{s_name}_fastp.html"
-        json_report = clean_fq_dir / f"{s_name}_fastp.json"
+        out_r1 = clean_fq_dir / f"{unique_s_name}_clean_1.fq.gz"
+        out_r2 = clean_fq_dir / f"{unique_s_name}_clean_2.fq.gz"
+        html_report = clean_fq_dir / f"{unique_s_name}_fastp.html"
+        json_report = clean_fq_dir / f"{unique_s_name}_fastp.json"
         fastp_json_paths.append(str(json_report))
 
         if step2_done and out_r1.exists() and (not r2_in or out_r2.exists()):
@@ -336,16 +361,17 @@ def main():
                 cmd_fastp.extend(["--in2", r2_in, "--out2", str(out_r2)])
 
             print(f"  Running fastp for [{group}] {s_name}...")
-            run_command_step(cmd_fastp, f"fastp_{s_name}")
+            run_command_step(cmd_fastp, f"fastp_{unique_s_name}")
             
             if not out_r1.exists() or out_r1.stat().st_size == 0:
-                raise RuntimeError(f"Error: fastp failed to generate clean R1 FASTQ for sample '{s_name}'. Output '{out_r1}' is missing or empty.")
+                raise RuntimeError(f"Error: fastp failed to generate clean R1 FASTQ for sample '{unique_s_name}'. Output '{out_r1}' is missing or empty.")
             if r2_in and (not out_r2.exists() or out_r2.stat().st_size == 0):
-                raise RuntimeError(f"Error: fastp failed to generate clean R2 FASTQ for paired-end sample '{s_name}'. Output '{out_r2}' is missing or empty.")
+                raise RuntimeError(f"Error: fastp failed to generate clean R2 FASTQ for paired-end sample '{unique_s_name}'. Output '{out_r2}' is missing or empty.")
 
         clean_samples.append({
             "group": group,
             "sample_name": s_name,
+            "unique_name": unique_s_name,
             "clean_r1": str(out_r1),
             "clean_r2": str(out_r2) if s['read_type'] == "paired" else "",
             "read_type": s['read_type']
@@ -356,7 +382,7 @@ def main():
     # --------------------------------------------------------------------------
     # Step 3: Genome Alignment (STAR 2-pass) with Checkpoint
     # --------------------------------------------------------------------------
-    print(f"\n{BOLD}[Step 3/5] Genome Alignment (STAR 2-pass)...{RESET}")
+    print(f"\n{BOLD}[Step 3/6] Genome Alignment (STAR 2-pass)...{RESET}")
     step3_done = checkpoint.get("step3_alignment", {}).get("status") == "COMPLETED"
 
     # Check STAR Index
@@ -386,11 +412,12 @@ def main():
     bam_files = {"control": [], "treatment": []}
     for cs in clean_samples:
         s_name = cs['sample_name']
+        unique_s_name = cs['unique_name']
         group = cs['group']
         c_r1 = cs['clean_r1']
         c_r2 = cs['clean_r2']
-        out_prefix = aligned_bam_dir / f"{s_name}_"
-        sorted_bam = aligned_bam_dir / f"{s_name}_Aligned.sortedByCoord.out.bam"
+        out_prefix = aligned_bam_dir / f"{unique_s_name}_"
+        sorted_bam = aligned_bam_dir / f"{unique_s_name}_Aligned.sortedByCoord.out.bam"
 
         if step3_done and sorted_bam.exists() and sorted_bam.stat().st_size > 0:
             print(f"  {GREEN}✔ [CHECKPOINT] STAR alignment for [{group}] {s_name} already completed ({sorted_bam.name}). Skipping...{RESET}")
@@ -412,11 +439,11 @@ def main():
                 "--runThreadN", str(allocated_threads)
             ]
             print(f"  Running STAR 2-pass alignment for [{group}] {s_name}...")
-            run_command_step(cmd_star_align, f"STAR_align_{s_name}")
+            run_command_step(cmd_star_align, f"STAR_align_{unique_s_name}")
 
             if not sorted_bam.exists() or sorted_bam.stat().st_size == 0:
                 raise RuntimeError(
-                    f"Error: STAR alignment failed to generate sorted BAM for sample '{s_name}'. "
+                    f"Error: STAR alignment failed to generate sorted BAM for sample '{unique_s_name}'. "
                     f"Expected BAM file '{sorted_bam}' was not created or is empty. "
                     f"Please inspect the STAR log file: '{out_prefix}Log.out'."
                 )
@@ -428,15 +455,24 @@ def main():
     # --------------------------------------------------------------------------
     # Step 4: Expression Quantification & DEG Analysis (PyDESeq2) with Checkpoint
     # --------------------------------------------------------------------------
-    print(f"\n{BOLD}[Step 4/5] Quantification & Differential Expression (DEG)...{RESET}")
+    print(f"\n{BOLD}[Step 4/6] Quantification & Differential Expression (DEG)...{RESET}")
     step4_done = checkpoint.get("step4_deg", {}).get("status") == "COMPLETED"
     
     counts_matrix_file = deg_dir / "counts_matrix.txt"
     deg_result_csv = deg_dir / "deg_result.csv"
 
-    # Detect if dataset contains paired-end or single-end reads
+    # Detect if dataset contains paired-end or single-end reads & library strandness
     is_paired_experiment = any(cs.get("read_type") == "paired" for cs in clean_samples)
     rmats_read_type = "paired" if is_paired_experiment else "single"
+    lib_type = str(inputs_config.get("lib_type", "fr-unstranded")).strip()
+    paired_samples_flag = bool(inputs_config.get("paired_samples", False))
+
+    fc_strand_map = {
+        "fr-unstranded": "0",
+        "fr-secondstrand": "1",
+        "fr-firststrand": "2",
+    }
+    fc_strand = fc_strand_map.get(lib_type.lower(), "0")
 
     if step4_done and deg_result_csv.exists() and deg_result_csv.stat().st_size > 0:
         print(f"  {GREEN}✔ [CHECKPOINT] DEG result already exists at {deg_result_csv}. Skipping...{RESET}")
@@ -446,18 +482,25 @@ def main():
             "featureCounts",
             "-a", str(gtf_path),
             "-o", str(counts_matrix_file),
+            "-s", fc_strand,
             "-T", str(allocated_threads)
         ]
         if is_paired_experiment:
-            cmd_fc.append("-p")
+            cmd_fc.extend(["-p", "--countReadPairs"])
         cmd_fc.extend(all_bams)
 
-        print("  Quantifying gene counts with featureCounts...")
+        print(f"  Quantifying gene counts with featureCounts (strand=-s {fc_strand}, paired={is_paired_experiment})...")
         run_command_step(cmd_fc, "featureCounts")
 
         print("  Calculating Differential Gene Expression (Size Factor Normalization & Dispersion Shrinkage)...")
         from core.deg_calculator import run_deg_analysis
-        run_deg_analysis(str(counts_matrix_file), bam_files["control"], bam_files["treatment"], str(deg_result_csv))
+        run_deg_analysis(
+            str(counts_matrix_file),
+            bam_files["control"],
+            bam_files["treatment"],
+            str(deg_result_csv),
+            paired_samples=paired_samples_flag
+        )
 
 
     set_checkpoint("step4_deg", "COMPLETED")
@@ -465,7 +508,7 @@ def main():
     # --------------------------------------------------------------------------
     # Step 5: Alternative Splicing Quantification (rMATS) with Auto Read Length
     # --------------------------------------------------------------------------
-    print(f"\n{BOLD}[Step 5/5] Alternative Splicing Quantification (rMATS)...{RESET}")
+    print(f"\n{BOLD}[Step 5/6] Alternative Splicing Quantification (rMATS)...{RESET}")
     step5_done = checkpoint.get("step5_rmats", {}).get("status") == "COMPLETED"
     
     b1_file = rmats_dir / "b1.txt"
@@ -476,12 +519,9 @@ def main():
     with open(b2_file, "w") as f2:
         f2.write(",".join(bam_files["treatment"]))
 
-    # Auto-detect mean read length from fastp.json
+    # Auto-detect post-trimming mean read length from fastp.json
     auto_read_len = get_mean_read_length_from_fastp(fastp_json_paths)
-    print(f"  {GREEN}✔ Auto-detected Average Read Length from fastp reports: {auto_read_len} bp{RESET}")
-
-    # Read strand library type setting from config.yaml
-    lib_type = config.get("inputs", {}).get("lib_type", "fr-unstranded")
+    print(f"  {GREEN}✔ Auto-detected Average Post-Trimming Read Length from fastp reports: {auto_read_len} bp{RESET}")
 
     if step5_done and any((rmats_dir / f"{e}.MATS.JC.txt").exists() for e in ["SE", "RI", "MXE"]):
         print(f"  {GREEN}✔ [CHECKPOINT] rMATS Alternative Splicing results already exist in {rmats_dir}/. Skipping...{RESET}")
@@ -492,7 +532,7 @@ def main():
             shutil.rmtree(tmp_dir)
         tmp_dir.mkdir(parents=True, exist_ok=True)
 
-        # 1. Run rMATS Prep Stage with full CPU threads (reads BAM files in parallel)
+        # 1. Run rMATS Prep Stage with full CPU threads & --variable-read-length for fastp-trimmed reads
         cmd_rmats_prep = [
             "rmats.py",
             "--b1", str(b1_file),
@@ -500,13 +540,14 @@ def main():
             "--gtf", str(gtf_path),
             "-t", rmats_read_type,
             "--readLength", str(auto_read_len),
+            "--variable-read-length",
             "--libType", lib_type,
             "--nthread", str(allocated_threads),
             "--od", str(rmats_dir),
             "--tmp", str(tmp_dir),
             "--task", "prep"
         ]
-        print(f"  Running rMATS Prep Stage (BAM parsing) with threads={allocated_threads}, readType={rmats_read_type}...")
+        print(f"  Running rMATS Prep Stage (BAM parsing) with threads={allocated_threads}, readType={rmats_read_type}, libType={lib_type}...")
         run_command_step(cmd_rmats_prep, "rMATS_prep")
 
         # 2. Run rMATS Post Stage with safe thread count to prevent glibc C-heap memory corruption (return code -6)
@@ -518,6 +559,7 @@ def main():
             "--gtf", str(gtf_path),
             "-t", rmats_read_type,
             "--readLength", str(auto_read_len),
+            "--variable-read-length",
             "--libType", lib_type,
             "--nthread", str(post_threads),
             "--od", str(rmats_dir),
@@ -547,15 +589,20 @@ def main():
     # --------------------------------------------------------------------------
     # Step 6: Generate Standalone HTML Interactive Report inside outputs/
     # --------------------------------------------------------------------------
+    print(f"\n{BOLD}[Step 6/6] Generating Standalone Interactive HTML Report...{RESET}")
     html_report_path = outputs_base_dir / "gensplice_report.html"
     try:
         from core.deg_loader import load_deg_data
         from core.rmats_loader import load_rmats_data, select_primary_splicing_events
         from core.merger import merge_deg_and_rmats
         from visualizer.report_exporter import export_html_report
-        
-        min_junc_reads = config.get("splicing", {}).get("min_junction_reads", 10)
-        noise_dpsi = config.get("splicing", {}).get("noise_delta_psi_cutoff", 0.05)
+
+        splicing_cfg = config.get("splicing", {})
+        min_junc_reads = int(splicing_cfg.get("min_junction_reads", 10))
+        dpsi_cutoff = float(splicing_cfg.get("delta_psi_cutoff", 0.10))
+        as_fdr_cutoff = float(splicing_cfg.get("fdr_cutoff", 0.05))
+        noise_dpsi = float(splicing_cfg.get("noise_delta_psi_cutoff", 0.05))
+
         df_rmats_all = load_rmats_data(str(rmats_dir), min_junction_reads=min_junc_reads, noise_delta_psi_cutoff=noise_dpsi)
         df_rmats_primary = select_primary_splicing_events(df_rmats_all)
         
@@ -565,21 +612,39 @@ def main():
             df_deg_raw = None
 
         # 1. Representative event per gene for Volcano plot & KPI cards (gene-level deduplication)
-        df_merged_report = merge_deg_and_rmats(df_deg_raw, df_rmats_primary, deduplicate_genes=True, noise_delta_psi_cutoff=noise_dpsi)
+        df_merged_report = merge_deg_and_rmats(
+            df_deg_raw,
+            df_rmats_primary,
+            delta_psi_cutoff=dpsi_cutoff,
+            as_fdr_cutoff=as_fdr_cutoff,
+            deduplicate_genes=True,
+            noise_delta_psi_cutoff=noise_dpsi
+        )
         # 2. Multi-event preserved dataset for Event-Level Isoform table and Sashimi isoforms
-        df_merged_all_events = merge_deg_and_rmats(df_deg_raw, df_rmats_all, deduplicate_genes=False, noise_delta_psi_cutoff=noise_dpsi)
+        df_merged_all_events = merge_deg_and_rmats(
+            df_deg_raw,
+            df_rmats_all,
+            delta_psi_cutoff=dpsi_cutoff,
+            as_fdr_cutoff=as_fdr_cutoff,
+            deduplicate_genes=False,
+            noise_delta_psi_cutoff=noise_dpsi
+        )
         
         export_html_report(
             df_merged=df_merged_report,
             output_html_path=str(html_report_path),
+            delta_psi_cutoff=dpsi_cutoff,
+            as_fdr_cutoff=as_fdr_cutoff,
             df_all_events=df_merged_all_events,
             fasta_path=str(fasta_path) if fasta_path.exists() else None,
             gtf_path=str(gtf_path) if gtf_path.exists() else None,
             organism=ref_settings.get("organism", "Homo sapiens")
         )
+        set_checkpoint("step6_report", "COMPLETED", {"report_path": str(html_report_path)})
         print(f"  {GREEN}✔ Standalone Interactive HTML Report generated: {html_report_path}{RESET}")
     except Exception as e:
-        print(f"  {YELLOW}⚠ Notice: Could not pre-generate HTML report: {e}{RESET}")
+        print(f"  {RED}✘ ERROR: Failed to generate standalone HTML report: {e}{RESET}")
+        sys.exit(1)
 
     # --------------------------------------------------------------------------
     # Copy/Archive outputs/ to outputs_{YYMMDD}_{HHMMSS}
@@ -605,8 +670,8 @@ def main():
     print(f"  - DEG Result:    {deg_result_csv}")
     print(f"  - rMATS Events:  {rmats_dir}/ (SE, RI, A5SS, A3SS, MXE)")
     print(f"  - HTML Report:   {html_report_path}")
-    print(f"  - Checkpoint:    {CHECKPOINT_FILE}")
-    print(f"  - Status Log:    {STATUS_LOG_FILE}")
+    print(f"  - Checkpoint:    {checkpoint_file_path}")
+    print(f"  - Status Log:    {status_log_path}")
     print(f"  - Archived Copy: {archive_dir}/ (contains gensplice_report.html)")
     print(f"\nYou can open your standalone interactive report at: {html_report_path}\n")
 

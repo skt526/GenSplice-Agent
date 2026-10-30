@@ -16,10 +16,16 @@ def get_mean_read_length_from_fastp(fastp_json_paths: List[str]) -> int:
                 with open(json_path, 'r', encoding='utf-8') as f:
                     data = json.load(f)
                 
-                # Check summary -> before_filtering -> read1_mean_length
-                summary = data.get("summary", {}).get("before_filtering", {})
+                # Prefer post-trimming read length (after_filtering) since STAR/rMATS process trimmed reads;
+                # fall back to before_filtering only if after_filtering is absent.
+                summary_root = data.get("summary", {})
+                summary = summary_root.get("after_filtering") or summary_root.get("before_filtering") or {}
                 r1_len = summary.get("read1_mean_length")
                 r2_len = summary.get("read2_mean_length")
+                if not r1_len and not r2_len:
+                    fallback_summary = summary_root.get("before_filtering", {})
+                    r1_len = fallback_summary.get("read1_mean_length")
+                    r2_len = fallback_summary.get("read2_mean_length")
 
                 if r1_len:
                     lengths.append(float(r1_len))

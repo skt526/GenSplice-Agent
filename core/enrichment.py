@@ -44,27 +44,53 @@ def fetch_enrichment(
     if not clean_genes:
         return empty_df
 
-    # Resolve gene_sets: check if local GMT path is available
+    # Resolve gene_sets: check if local GMT path is explicitly provided or auto-discovered on disk
     resolved_gene_sets = gene_sets
+    is_offline_gmt = False
     if local_gmt_path and os.path.exists(local_gmt_path):
         resolved_gene_sets = local_gmt_path
+        is_offline_gmt = True
+    elif isinstance(gene_sets, dict):
+        resolved_gene_sets = gene_sets
+        is_offline_gmt = True
     elif isinstance(gene_sets, list) and len(gene_sets) == 1 and os.path.exists(gene_sets[0]):
         resolved_gene_sets = gene_sets[0]
+        is_offline_gmt = True
     elif isinstance(gene_sets, str) and os.path.exists(gene_sets):
         resolved_gene_sets = gene_sets
+        is_offline_gmt = True
+    else:
+        gs_upper = str(gene_sets).upper()
+        auto_gmt = None
+        if "GO" in gs_upper:
+            auto_gmt = find_local_gmt_file("GO")
+        elif "KEGG" in gs_upper:
+            auto_gmt = find_local_gmt_file("KEGG")
+        if auto_gmt and os.path.exists(auto_gmt):
+            resolved_gene_sets = auto_gmt
+            is_offline_gmt = True
 
-    cache_key = (tuple(clean_genes), str(resolved_gene_sets), top_n)
+    cache_key = (tuple(clean_genes), str(resolved_gene_sets), top_n, is_offline_gmt)
     if cache_key in _ENRICHMENT_CACHE:
         return _ENRICHMENT_CACHE[cache_key]
 
     try:
         import gseapy as gp
-        enr = gp.enrichr(
-            gene_list=clean_genes,
-            gene_sets=resolved_gene_sets,
-            outdir=None,
-            no_plot=True
-        )
+        if is_offline_gmt:
+            enr = gp.enrich(
+                gene_list=clean_genes,
+                gene_sets=resolved_gene_sets,
+                background=20000,
+                outdir=None,
+                no_plot=True
+            )
+        else:
+            enr = gp.enrichr(
+                gene_list=clean_genes,
+                gene_sets=resolved_gene_sets,
+                outdir=None,
+                no_plot=True
+            )
         df_res = enr.results
         if df_res is not None and not df_res.empty:
             df_res["P-value"] = pd.to_numeric(df_res["P-value"], errors="coerce").fillna(1.0)

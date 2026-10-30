@@ -23,17 +23,39 @@ def parse_gtf_gene_map(gtf_path: str = None) -> dict:
     for gpath in candidate_gtfs:
         if gpath and os.path.exists(gpath):
             try:
+                # Fast pass: parse 'gene' / 'transcript' / 'mRNA' feature rows first to avoid
+                # running regexes on millions of redundant 'exon'/'CDS' rows in large GENCODE GTFs.
                 with open(gpath, 'r', encoding='utf-8', errors='ignore') as f:
                     for line in f:
                         if line.startswith('#'):
                             continue
-                        gid_match = gene_id_pattern.search(line)
-                        if gid_match:
-                            gid = gid_match.group(1).strip()
-                            gname_match = gene_name_pattern.search(line)
-                            gname = gname_match.group(1).strip() if gname_match else gid
-                            gene_map[gid] = gname
-                            gene_map[gid.split('.')[0]] = gname
+                        parts = line.split('\t', 3)
+                        if len(parts) >= 4 and parts[2] in ("gene", "transcript", "mRNA"):
+                            attr = parts[3]
+                            gid_match = gene_id_pattern.search(attr)
+                            if gid_match:
+                                gid = gid_match.group(1).strip()
+                                if gid not in gene_map:
+                                    gname_match = gene_name_pattern.search(attr)
+                                    gname = gname_match.group(1).strip() if gname_match else gid
+                                    gene_map[gid] = gname
+                                    gene_map[gid.split('.')[0]] = gname
+
+                # Fallback for exon-only GTFs (e.g. minimal custom annotations)
+                if not gene_map:
+                    with open(gpath, 'r', encoding='utf-8', errors='ignore') as f:
+                        for line in f:
+                            if line.startswith('#'):
+                                continue
+                            gid_match = gene_id_pattern.search(line)
+                            if gid_match:
+                                gid = gid_match.group(1).strip()
+                                if gid not in gene_map:
+                                    gname_match = gene_name_pattern.search(line)
+                                    gname = gname_match.group(1).strip() if gname_match else gid
+                                    gene_map[gid] = gname
+                                    gene_map[gid.split('.')[0]] = gname
+
                 if gene_map:
                     break
             except Exception:
@@ -60,7 +82,20 @@ def load_deg_data(
     # Auto-detect delimiter
     delimiter = "\t" if filepath.endswith((".tsv", ".txt")) else ","
     
-    df = pl.read_csv(filepath, separator=delimiter, ignore_errors=True, infer_schema_length=10000)
+    df = pl.read_csv(
+        filepath,
+        separator=delimiter,
+        ignore_errors=True,
+        infer_schema_length=10000,
+        schema_overrides={
+            "gene_id": pl.Utf8,
+            "Geneid": pl.Utf8,
+            "gene": pl.Utf8,
+            "geneSymbol": pl.Utf8,
+            "symbol": pl.Utf8,
+            "gene_name": pl.Utf8,
+        },
+    )
 
     # Standardize column mapping
     col_mapping = {}

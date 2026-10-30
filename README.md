@@ -18,8 +18,8 @@ The pipeline produces a self-contained, interactive Light Mode HTML dashboard (`
 - **Automated Upstream Orchestration**: Single-command execution from raw FASTQ files to an interactive HTML report, with automatic read-type (single-end / paired-end) and average read length detection.
 - **Alternative Splicing Volcano Framework**: Real-time 2D Volcano Plot ($\Delta\text{PSI}$ vs. $-\log_{10}\text{FDR}$) with shaded significance zones (Inclusion Favored, Exclusion Favored, Non-Significant Background).
 - **Dynamic Threshold Control**: Client-side reactive sliders for $\Delta\text{PSI}$ effect size and rMATS FDR significance, instantly updating event counts, candidate gene sets, and downstream visualizations.
-- **Sample-Level Replicate PSI & Junction Depth Profile**: Decomposes biological replicate concordance, mean PSI values, and stacked raw Inclusion Junction Counts (IJC) vs. Skipping Junction Counts (SJC).
-- **Heuristic Functional Impairment Priority Index (0–100)**: Evaluates CDS reading frame shifts ($\Delta L \pmod 3 \ne 0$), de novo premature termination codons (PTC), and canonical 50–55 nt Nonsense-Mediated mRNA Decay (NMD) rules.
+- **Sample-Level Replicate PSI & Junction Depth Profile**: Decomposes biological replicate concordance, mean PSI values, and stacked raw Inclusion Junction Counts (IJC) vs. Skipping Junction Counts (SJC), preserving missing (`NA`) replicates without index shifts.
+- **Reference-Grounded Spliced ORF Translation & NMD Prediction**: Reconstructs competing inclusion and exclusion spliced mRNA isoforms directly from the reference genome FASTA (`pyfaidx`) and GTF CDS annotations, translates reading frames in a $\Delta\text{PSI}$-direction-aware manner, locates *de novo* premature termination codons (PTCs), and evaluates canonical 50–55 nt exon-junction complex (EJC) Nonsense-Mediated mRNA Decay (NMD) rules.
 - **Synchronized Multi-Card Navigation**: Selecting a gene in the Volcano plot, table, or dropdown instantly updates the Sashimi plot, Replicate profile, Isoform matrix, and live NCBI/PubMed literature.
 - **Fault-Tolerant Checkpointing**: Granular stage tracking (`pipeline_checkpoint.json`) allows interrupted runs to resume seamlessly. Previous outputs are automatically archived with timestamps (`outputs_{YYMMDD}_{HHMMSS}/`).
 
@@ -73,10 +73,12 @@ All dependencies are automatically managed via the `gensplice-agent` Conda envir
 | :--- | :--- | :--- | :--- |
 | **Upstream QC** | `fastp` | `>= 0.23.4` | Adapter trimming, poly-G filtering, QC reporting |
 | **Alignment** | `STAR` | `>= 2.7.11a` | 2-pass splice-aware reference genome mapping |
-| **Quantification** | `subread` (`featureCounts`) | `>= 2.0.6` | Gene-level read count summarization |
+| **Quantification** | `subread` (`featureCounts`) | `>= 2.0.6` | Strand-aware gene-level fragment summarization |
+| **DEG Engine** | `pydeseq2` / `scipy` | `>= 0.4.0` | Negative Binomial dispersion shrinkage & log2(CPM+1) fallback |
 | **Splicing Engine** | `rMATS-turbo` (`rmats.py`) | `>= 4.3.0` | Splicing event detection (SE, RI, MXE, A5SS, A3SS) |
+| **Sequence & ORA** | `pyfaidx` / `gseapy` | `>= 0.7.0` | Indexed FASTA ORF translation & offline GMT / Enrichr ORA |
 | **Data Processing** | `polars` / `pandas` | `>= 0.20.0` | High-throughput columnar table processing & filtering |
-| **Interactive UI** | `plotly` / `jinja2` | `>= 5.20.0` | Client-side reactive HTML visualization |
+| **Interactive UI** | `plotly` | `>= 5.20.0` | Client-side reactive HTML visualization |
 
 ---
 
@@ -87,7 +89,7 @@ GenSplice-Agent/
 ├── install                 # One-click environment builder & hardware optimizer
 ├── ref                     # Reference genome downloader & STAR index builder
 ├── GenSplice               # Main pipeline execution entry point
-├── run_pipeline.py         # 5-step pipeline orchestrator
+├── run_pipeline.py         # 6-step pipeline orchestrator
 ├── config.yaml             # User-configurable pipeline settings
 ├── config.py               # Theme colors, cutoffs, and default parameters
 ├── environment.yml         # Conda environment specification
@@ -189,10 +191,10 @@ The generated report (`outputs/gensplice_report.html`) is completely standalone 
    - Replicate-level PSI bar charts and stacked IJC vs. SJC read depth charts.
    - Biological replicate concordance metric (e.g. `100% Concordant`).
    - Detailed sample table showing individual replicate values and deviations from group means.
-4. **Event-Level Isoform Annotation Matrix**:
-   - Classifies transcript alterations: CDS reading frame shifts vs. in-frame variations.
-   - Predicts premature termination codons (PTC) and evaluates canonical 50–55 nt NMD degradation vulnerability.
-   - Literature-grounded **Heuristic Functional Impairment Priority Index (0–100)** with High, Moderate, and Low priority tiers.
+4. **Event-Level Isoform Annotation & NMD Matrix**:
+   - Reconstructs competing inclusion/exclusion spliced mRNAs using GTF exon/CDS annotations and indexed FASTA sequences (`pyfaidx`).
+   - Evaluates CDS reading frame shifts vs. in-frame variations in a $\Delta\text{PSI}$-direction-aware manner (distinguishing productive canonical ORF restoration from frameshift/truncation loss-of-function).
+   - Translates spliced ORFs to locate *de novo* premature termination codons (PTCs) and applies the canonical 50–55 nt EJC NMD rule (`> 50 nt` upstream of the final exon–exon junction).
 5. **Synchronized NCBI Gene Details & Live NIH PubMed Explorer**:
    - Live querying of NCBI Gene metadata (official gene name, chromosomal location, functional summary).
    - Real-time PubMed literature search via NIH E-utilities API displaying recent peer-reviewed publications.

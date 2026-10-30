@@ -21,14 +21,19 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
             "reason": f"No coordinates provided for {gene_symbol} ({event})"
         }
         
-    m_chr = re.search(r'^(chr[0-9XYM_]+):?', coordinates, re.IGNORECASE)
-    if m_chr:
-        chrom = m_chr.group(1).lower()
-        coord_clean = coordinates[m_chr.end():]
+    raw_coord = str(coordinates).strip()
+    parts = [p.strip() for p in raw_coord.split(":") if p.strip()]
+    if parts and not re.match(r'^\d+(?:\s*-\s*\d+)+$', parts[0]):
+        raw_chrom = parts[0]
+        if re.match(r'^(?:[0-9]+|[XYM]|MT)$', raw_chrom, re.IGNORECASE):
+            chrom = f"chr{raw_chrom}"
+        elif raw_chrom.lower().startswith("chr"):
+            chrom = "chr" + raw_chrom[3:]
+        else:
+            chrom = raw_chrom
+        coord_clean = ":".join(parts[1:])
     else:
-        m_chr_any = re.search(r'(chr[0-9XYM_]+)', coordinates, re.IGNORECASE)
-        chrom = m_chr_any.group(1).lower() if m_chr_any else "chr1"
-        coord_clean = re.sub(r'chr[0-9XYM_]+:?', '', coordinates, flags=re.IGNORECASE)
+        coord_clean = ":".join(parts)
 
     nums = [int(n) for n in re.findall(r'\d+', coord_clean)]
 

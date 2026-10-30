@@ -43,21 +43,41 @@ def merge_deg_and_rmats(
             "coordinates": pl.Utf8
         })
 
-    # Clean up gene_id and geneSymbol in both datasets
+    # Clean up gene_id and geneSymbol in both datasets:
+    # Only strip '.version' suffixes on accession-like IDs (Ensembl, Arabidopsis AGI, RefSeq),
+    # preserving gene symbols containing dots (e.g. NKX2.1, H3.3A, RP11-123K4.1).
+    versioned_id_regex = r"^(?:ENS[A-Z]*G\d+|AT[1-5CM]G\d{5}|[NX][MR]_\d+)\.\d+"
+    ens_regex = r"^ENS[A-Z]*G\d+$"
+    agi_regex = r"^AT[1-5CM]G\d{5}$"
+
+    def _clean_id_expr(col_name: str) -> pl.Expr:
+        col = pl.col(col_name).cast(pl.Utf8).str.strip_chars('"\' ')
+        col = pl.when(col.is_in(["", "NA", "N/A", "nan", "None"])).then(None).otherwise(col)
+        return (
+            pl.when(col.str.contains(versioned_id_regex))
+            .then(col.str.split(".").list.first())
+            .otherwise(col)
+        )
+
     df_deg_prepared = df_deg.with_columns([
-        pl.col("gene_id").cast(pl.Utf8).str.split(".").list.first().alias("gene_id_clean"),
-        pl.col("geneSymbol").cast(pl.Utf8).str.split(".").list.first().alias("symbol_clean")
+        _clean_id_expr("gene_id").alias("gene_id_clean"),
+        _clean_id_expr("geneSymbol").alias("symbol_clean")
     ])
 
     df_rmats_prepared = df_rmats.with_columns([
-        pl.col("gene_id").cast(pl.Utf8).str.split(".").list.first().alias("gene_id_clean"),
-        pl.col("geneSymbol").cast(pl.Utf8).str.split(".").list.first().alias("symbol_clean")
+        _clean_id_expr("gene_id").alias("gene_id_clean"),
+        _clean_id_expr("geneSymbol").alias("symbol_clean")
     ])
 
     # If df_deg lacks real gene symbols (e.g. geneSymbol == gene_id), extract clean mapping from rMATS
     rmats_symbol_map = (
         df_rmats_prepared
-        .filter(pl.col("symbol_clean").is_not_null() & ~pl.col("symbol_clean").str.starts_with("ENS") & ~pl.col("symbol_clean").str.starts_with("AT"))
+        .filter(
+            pl.col("gene_id_clean").is_not_null()
+            & pl.col("symbol_clean").is_not_null()
+            & ~pl.col("symbol_clean").str.contains(ens_regex)
+            & ~pl.col("symbol_clean").str.contains(agi_regex)
+        )
         .select([
             pl.col("gene_id_clean"),
             pl.col("symbol_clean").alias("mapped_symbol")
@@ -72,10 +92,15 @@ def merge_deg_and_rmats(
             pl.coalesce([pl.col("mapped_symbol"), pl.col("geneSymbol")]).alias("geneSymbol")
         ).drop("mapped_symbol")
 
-    # If df_deg only has symbol and no ENSEMBL ID, map from symbol -> gene_id_clean using rMATS
+    # If df_deg only has symbol and no ENSEMBL/AGI ID, map from symbol -> gene_id_clean using rMATS
     rmats_id_map = (
         df_rmats_prepared
-        .filter(pl.col("gene_id_clean").is_not_null() & (pl.col("gene_id_clean").str.starts_with("ENS") | pl.col("gene_id_clean").str.starts_with("AT")))
+        .filter(
+            pl.col("gene_id_clean").is_not_null()
+            & pl.col("symbol_clean").is_not_null()
+            & (pl.col("gene_id_clean") != pl.col("symbol_clean"))
+            & (pl.col("gene_id_clean").str.contains(ens_regex) | pl.col("gene_id_clean").str.contains(agi_regex))
+        )
         .select([
             pl.col("symbol_clean"),
             pl.col("gene_id_clean").alias("mapped_gid")
@@ -90,6 +115,20 @@ def merge_deg_and_rmats(
             pl.coalesce([pl.col("mapped_gid"), pl.col("gene_id")]).alias("gene_id")
         ).drop("mapped_gid")
 
+    # Ensure unannotated 'NA' geneSymbols do not overwrite valid gene_id in final coalesce
+    df_deg_prepared = df_deg_prepared.with_columns(
+        pl.when(pl.col("geneSymbol").cast(pl.Utf8).str.strip_chars('"\' ').is_in(["", "NA", "N/A", "nan", "None"]))
+        .then(None)
+        .otherwise(pl.col("geneSymbol"))
+        .alias("geneSymbol")
+    )
+    df_rmats_prepared = df_rmats_prepared.with_columns(
+        pl.when(pl.col("geneSymbol").cast(pl.Utf8).str.strip_chars('"\' ').is_in(["", "NA", "N/A", "nan", "None"]))
+        .then(None)
+        .otherwise(pl.col("geneSymbol"))
+        .alias("geneSymbol")
+    )
+
     # Consistent canonical join key: prioritize clean gene_id, then clean symbol
     df_deg_prepared = df_deg_prepared.with_columns(
         pl.coalesce([pl.col("gene_id_clean"), pl.col("symbol_clean")]).alias("join_key")
@@ -99,20 +138,24 @@ def merge_deg_and_rmats(
         pl.coalesce([pl.col("gene_id_clean"), pl.col("symbol_clean")]).alias("join_key")
     ).drop(["gene_id_clean", "symbol_clean"])
 
-    # Outer join on normalized join_key
-    merged = df_deg_prepared.join(df_rmats_prepared, on="join_key", how="outer", suffix="_rmats")
+    # Full outer join on normalized join_key
+    merged = df_deg_prepared.join(df_rmats_prepared, on="join_key", how="full", suffix="_rmats")
 
-    # Resolve duplicate or missing columns from outer join
+    # Resolve duplicate or missing columns from full outer join
+    join_key_expr = pl.coalesce([
+        pl.col("join_key"),
+        pl.col("join_key_rmats") if "join_key_rmats" in merged.columns else pl.col("join_key"),
+    ])
     final_symbol = pl.coalesce([
         pl.col("geneSymbol_rmats") if "geneSymbol_rmats" in merged.columns else pl.col("geneSymbol"),
         pl.col("geneSymbol"),
         pl.col("gene_id"),
-        pl.col("join_key")
+        join_key_expr
     ])
     final_gene_id = pl.coalesce([
         pl.col("gene_id"),
         pl.col("gene_id_rmats") if "gene_id_rmats" in merged.columns else pl.col("gene_id"),
-        pl.col("join_key")
+        join_key_expr
     ])
 
     merged = merged.with_columns([
@@ -131,7 +174,7 @@ def merge_deg_and_rmats(
     ])
 
     # Remove temporary helper columns
-    drop_cols = [c for c in ["join_key", "gene_id_rmats", "geneSymbol_rmats"] if c in merged.columns]
+    drop_cols = [c for c in ["join_key", "join_key_rmats", "gene_id_rmats", "geneSymbol_rmats"] if c in merged.columns]
     if drop_cols:
         merged = merged.drop(drop_cols)
 
@@ -146,9 +189,15 @@ def merge_deg_and_rmats(
             merged = merged.filter(~is_unperturbed_noise)
             print(f"  [4-Quadrant Merger] Excluded {noise_cnt} completely unperturbed noise genes (zero DEG & zero AS shift). Remaining active genes: {merged.height}")
 
-    # Conditionally deduplicate by geneSymbol keeping the row with lowest FDR / highest significance
+    # Conditionally deduplicate by geneSymbol keeping the row with lowest FDR / largest |delta_psi|
     if deduplicate_genes and "geneSymbol" in merged.columns:
-        merged = merged.sort(["as_fdr", "deg_fdr"], descending=[False, False]).unique(subset=["geneSymbol"], keep="first", maintain_order=True)
+        merged = (
+            merged
+            .with_columns(pl.col("delta_psi").abs().alias("_abs_dpsi"))
+            .sort(["as_fdr", "_abs_dpsi", "deg_fdr"], descending=[False, True, False])
+            .unique(subset=["geneSymbol"], keep="first", maintain_order=True)
+            .drop("_abs_dpsi")
+        )
 
     # Classify Alternative Splicing Status: Inclusion Favored, Exclusion Favored, Non-Significant
     is_as_sig = (pl.col("delta_psi").abs() >= delta_psi_cutoff) & (pl.col("as_fdr") <= as_fdr_cutoff)

@@ -19,23 +19,35 @@ from core.enrichment import fetch_enrichment
 from core.isoform_annotator import annotate_isoform_events
 from visualizer.exon_structure import plot_exon_structure, resolve_gene_exon_coords
 
+def _safe_json_for_script(obj) -> str:
+    """Serializes obj to JSON safe for embedding inside HTML <script> tags."""
+    return json.dumps(obj).replace("</", "<\\/")
+
+
 def _parse_replicate_values(val_str, val_type=float):
-    """Parses comma-separated numeric string from rMATS (e.g. '0.85,0.88,0.86') into a list of numbers."""
-    if val_str is None or val_str == "":
+    """
+    Parses comma-separated numeric string from rMATS (e.g. '0.85,NA,0.86') into a list,
+    preserving 'NA' / empty tokens positionally as None so sample indices never shift.
+    """
+    if val_str is None:
+        return []
+    raw = str(val_str).replace('"', '').replace("'", "").strip()
+    if raw == "" or raw.upper() in ["NONE", "NULL"]:
         return []
     res = []
-    for x in str(val_str).replace('"', '').replace("'", "").split(","):
+    for x in raw.split(","):
         x = x.strip()
         if not x or x.upper() in ["NA", "NAN", "NONE", "NULL"]:
+            res.append(None)
             continue
         try:
             v = val_type(x)
             if val_type == float:
-                res.append(round(v, 4))
+                res.append(round(v, 4) if math.isfinite(v) else None)
             else:
                 res.append(int(v))
         except (ValueError, TypeError):
-            continue
+            res.append(None)
     return res
 
 def export_html_report(
@@ -74,9 +86,12 @@ def export_html_report(
     kpis = get_splicing_kpis(df_splicing_events, delta_psi_cutoff=delta_psi_cutoff, fdr_cutoff=as_fdr_cutoff)
 
     # 3b. Natural Biological & Coverage-Power Partitioning for Volcano Plot & Interactive Payload
-    # 1. Target Exploration Candidates: Statistically plausible targets (FDR <= 0.20 AND |dPSI| >= 0.05)
+    # 1. Target Exploration Candidates: Statistically plausible targets across interactive slider bounds
+    #    (FDR <= max(0.20, as_fdr_cutoff) AND |dPSI| >= min(0.01, delta_psi_cutoff))
     #    -> 100% full multi-event preservation (all isoforms/events kept without any loss)
-    is_candidate = (pl.col("as_fdr") <= 0.20) & (pl.col("delta_psi").abs() >= 0.05)
+    cand_fdr_bound = max(0.20, float(as_fdr_cutoff))
+    cand_psi_bound = min(0.01, float(delta_psi_cutoff))
+    is_candidate = (pl.col("as_fdr") <= cand_fdr_bound) & (pl.col("delta_psi").abs() >= cand_psi_bound)
     df_candidates = df_splicing_events.filter(is_candidate)
 
     # 2. Invariant Baseline Background: Events outside exploration zone (~is_candidate)
@@ -127,11 +142,14 @@ def export_html_report(
     top_inc_counts = 0
     top_exc_counts = 0
 
-    # Look for significant events first (|dPSI| >= cutoff and as_fdr <= cutoff)
-    sig_events = df_splicing_events.filter(
-        (pl.col("delta_psi").abs() >= delta_psi_cutoff) &
-        (pl.col("as_fdr") <= as_fdr_cutoff)
-    ).sort(["as_fdr", "delta_psi"], descending=[False, True])
+    # Look for significant events first (|dPSI| >= cutoff and as_fdr <= cutoff), tie-breaking by |delta_psi|
+    sig_events = (
+        df_splicing_events
+        .filter((pl.col("delta_psi").abs() >= delta_psi_cutoff) & (pl.col("as_fdr") <= as_fdr_cutoff))
+        .with_columns(pl.col("delta_psi").abs().alias("_abs_dpsi"))
+        .sort(["as_fdr", "_abs_dpsi"], descending=[False, True])
+        .drop("_abs_dpsi")
+    )
 
     if sig_events.height > 0:
         row0 = sig_events.to_dicts()[0]
@@ -168,12 +186,28 @@ def export_html_report(
         sashimi_html = fig_sashimi.to_html(full_html=False, include_plotlyjs=False, div_id="plotly-sashimi-div")
         sashimi_title_text = "<b>No Alternative Splicing Targets Meeting Cutoffs</b>"
 
-    # 5. Extract Candidate Splicing Target Genes for downstream analyses (Top 500 significant candidate genes)
+    # 5. Extract Candidate Splicing Target Genes for downstream analyses:
+    #    Prioritize initial significant genes first, then extend with slider-reachable candidates up to Top 500
     max_detailed_genes = 500
+    initial_sig_symbols = []
     candidate_symbols = []
+    seen_syms = set()
     if sig_events.height > 0 and "geneSymbol" in sig_events.columns:
-        seen_syms = set()
         for g in sig_events["geneSymbol"].drop_nulls().to_list():
+            g_clean = g.strip()
+            if g_clean and g_clean not in seen_syms:
+                seen_syms.add(g_clean)
+                initial_sig_symbols.append(g_clean)
+                if len(candidate_symbols) < max_detailed_genes:
+                    candidate_symbols.append(g_clean)
+
+    if len(candidate_symbols) < max_detailed_genes and df_candidates.height > 0 and "geneSymbol" in df_candidates.columns:
+        df_cand_sorted = (
+            df_candidates
+            .with_columns(pl.col("delta_psi").abs().alias("_abs_dpsi"))
+            .sort(["as_fdr", "_abs_dpsi"], descending=[False, True])
+        )
+        for g in df_cand_sorted["geneSymbol"].drop_nulls().to_list():
             g_clean = g.strip()
             if g_clean and g_clean not in seen_syms:
                 seen_syms.add(g_clean)
@@ -247,7 +281,7 @@ def export_html_report(
                 sashimi_dict[sym_clean] = entry
                 sashimi_dict[sym_upper] = entry
 
-            # Replicate profiles parsing
+            # Replicate profiles parsing (preserving positional None for 'NA' replicates)
             ctrl_psi = _parse_replicate_values(r.get("inc_level_1"), float)
             treat_psi = _parse_replicate_values(r.get("inc_level_2"), float)
             ctrl_ijc = _parse_replicate_values(r.get("ijc_sample_1"), int)
@@ -255,11 +289,15 @@ def export_html_report(
             treat_ijc = _parse_replicate_values(r.get("ijc_sample_2"), int)
             treat_sjc = _parse_replicate_values(r.get("sjc_sample_2"), int)
 
-            ctrl_mean = round(sum(ctrl_psi) / len(ctrl_psi), 4) if ctrl_psi else None
-            treat_mean = round(sum(treat_psi) / len(treat_psi), 4) if treat_psi else None
+            valid_ctrl_psi = [v for v in ctrl_psi if v is not None]
+            valid_treat_psi = [v for v in treat_psi if v is not None]
+            ctrl_mean = round(sum(valid_ctrl_psi) / len(valid_ctrl_psi), 4) if valid_ctrl_psi else None
+            treat_mean = round(sum(valid_treat_psi) / len(valid_treat_psi), 4) if valid_treat_psi else None
 
+            n_ctrl = max(len(ctrl_psi), len(ctrl_ijc), len(ctrl_sjc))
             ctrl_samples = []
-            for i, psi in enumerate(ctrl_psi):
+            for i in range(n_ctrl):
+                psi = ctrl_psi[i] if i < len(ctrl_psi) else None
                 ijc = ctrl_ijc[i] if i < len(ctrl_ijc) else None
                 sjc = ctrl_sjc[i] if i < len(ctrl_sjc) else None
                 tot = (ijc + sjc) if (ijc is not None and sjc is not None) else None
@@ -267,15 +305,17 @@ def export_html_report(
                     "sample_id": f"Control_Rep{i+1}",
                     "group": "Control",
                     "psi": psi,
-                    "psi_pct": round(psi * 100, 1),
+                    "psi_pct": round(psi * 100, 1) if psi is not None else None,
                     "ijc": ijc,
                     "sjc": sjc,
                     "total_reads": tot,
-                    "diff_from_mean": round(psi - ctrl_mean, 4) if ctrl_mean is not None else 0.0
+                    "diff_from_mean": round(psi - ctrl_mean, 4) if (psi is not None and ctrl_mean is not None) else None
                 })
 
+            n_treat = max(len(treat_psi), len(treat_ijc), len(treat_sjc))
             treat_samples = []
-            for i, psi in enumerate(treat_psi):
+            for i in range(n_treat):
+                psi = treat_psi[i] if i < len(treat_psi) else None
                 ijc = treat_ijc[i] if i < len(treat_ijc) else None
                 sjc = treat_sjc[i] if i < len(treat_sjc) else None
                 tot = (ijc + sjc) if (ijc is not None and sjc is not None) else None
@@ -283,16 +323,16 @@ def export_html_report(
                     "sample_id": f"Treatment_Rep{i+1}",
                     "group": "Treatment",
                     "psi": psi,
-                    "psi_pct": round(psi * 100, 1),
+                    "psi_pct": round(psi * 100, 1) if psi is not None else None,
                     "ijc": ijc,
                     "sjc": sjc,
                     "total_reads": tot,
-                    "diff_from_mean": round(psi - treat_mean, 4) if treat_mean is not None else 0.0
+                    "diff_from_mean": round(psi - treat_mean, 4) if (psi is not None and treat_mean is not None) else None
                 })
 
             concordance = "Consistent"
-            if ctrl_psi and treat_psi:
-                if min(ctrl_psi) > max(treat_psi) or min(treat_psi) > max(ctrl_psi):
+            if valid_ctrl_psi and valid_treat_psi:
+                if min(valid_ctrl_psi) > max(valid_treat_psi) or min(valid_treat_psi) > max(valid_ctrl_psi):
                     concordance = "100% Concordant"
 
             rep_entry = {
@@ -345,20 +385,26 @@ def export_html_report(
 
     # No synthetic replicate fallbacks: if an event lacks replicate data, it is faithfully omitted from replicateProfilesMap
 
-    sashimi_data_json = json.dumps(sashimi_dict)
-    sashimi_events_json = json.dumps(sashimi_events_map)
-    replicate_profiles_json = json.dumps(replicate_profiles_map)
+    sashimi_data_json = _safe_json_for_script(sashimi_dict)
+    sashimi_events_json = _safe_json_for_script(sashimi_events_map)
+    replicate_profiles_json = _safe_json_for_script(replicate_profiles_map)
 
-    # 7. Splicing Target Genes for GO / KEGG Enrichment
-    splicing_genes = list(candidate_symbols) if candidate_symbols else []
-    if not splicing_genes:
-        splicing_genes = df_splicing_events.select("geneSymbol").to_series().to_list()
-    all_genes = df_merged.select("geneSymbol").to_series().to_list()
+    # 7. Splicing Target Genes for GO / KEGG Enrichment (strictly significant or slider-candidate genes; never background)
+    splicing_genes = list(initial_sig_symbols) if initial_sig_symbols else list(candidate_symbols)
+    enrichment_input_genes_upper = sorted(list({str(g).strip().upper() for g in splicing_genes if g and str(g).strip()}))
 
     # Pre-generate GO & KEGG Enrichment for Significant Splicing Targets
     kegg_lib = "KEGG_2019_Mouse" if ("mouse" in str(organism).lower() or "mus" in str(organism).lower()) else "KEGG_2021_Human"
-    df_go = fetch_enrichment(splicing_genes, gene_sets=["GO_Biological_Process_2023"], top_n=10)
-    df_kegg = fetch_enrichment(splicing_genes, gene_sets=[kegg_lib], top_n=10)
+    df_go = fetch_enrichment(splicing_genes, gene_sets=["GO_Biological_Process_2023"], top_n=30) if splicing_genes else None
+    df_kegg = fetch_enrichment(splicing_genes, gene_sets=[kegg_lib], top_n=30) if splicing_genes else None
+
+    def _parse_pathway_size(overlap_str: str) -> int:
+        if overlap_str and "/" in str(overlap_str):
+            try:
+                return int(str(overlap_str).split("/")[1].strip())
+            except (ValueError, IndexError):
+                return 0
+        return 0
 
     go_records = []
     if df_go is not None and not df_go.empty:
@@ -366,9 +412,13 @@ def export_html_report(
             pval = float(r.get('P-value', 1.0))
             adj_pval = float(r.get('Adjusted P-value', pval))
             log_p = round(-math.log10(max(pval, 1e-50)), 2) if pval > 0 else 50.0
+            ov_str = str(r.get('Overlap', ''))
             go_records.append({
                 "term": str(r.get('Term', '')),
-                "overlap": str(r.get('Overlap', '')),
+                "overlap": ov_str,
+                "pathwaySize": _parse_pathway_size(ov_str),
+                "rawPvalue": pval,
+                "rawAdjPvalue": adj_pval,
                 "pvalue": f"{pval:.2e}",
                 "adjPvalue": f"{adj_pval:.2e}",
                 "logP": log_p,
@@ -381,17 +431,23 @@ def export_html_report(
             pval = float(r.get('P-value', 1.0))
             adj_pval = float(r.get('Adjusted P-value', pval))
             log_p = round(-math.log10(max(pval, 1e-50)), 2) if pval > 0 else 50.0
+            ov_str = str(r.get('Overlap', ''))
             kegg_records.append({
                 "term": str(r.get('Term', '')),
-                "overlap": str(r.get('Overlap', '')),
+                "overlap": ov_str,
+                "pathwaySize": _parse_pathway_size(ov_str),
+                "rawPvalue": pval,
+                "rawAdjPvalue": adj_pval,
                 "pvalue": f"{pval:.2e}",
                 "adjPvalue": f"{adj_pval:.2e}",
                 "logP": log_p,
                 "genes": str(r.get('Genes', ''))
             })
 
-    go_records_json = json.dumps(go_records)
-    kegg_records_json = json.dumps(kegg_records)
+    go_records_json = _safe_json_for_script(go_records)
+    kegg_records_json = _safe_json_for_script(kegg_records)
+    enrichment_input_genes_json = _safe_json_for_script(enrichment_input_genes_upper)
+    organism_json = _safe_json_for_script(str(organism))
 
     # 9. Compact JSON dataset for client-side JS engine (lightweight ~1.5MB)
     def _calc_log_fdr(v):
@@ -415,11 +471,12 @@ def export_html_report(
         "log2FoldChange", "deg_fdr"
     ] if c in df_volcano_events.columns]
 
-    # Priority sorting: Significant splicing targets first -> sorted by as_fdr -> delta_psi
+    # Priority sorting: Significant splicing targets first -> sorted by as_fdr -> |delta_psi|
     df_sorted = df_volcano_events.with_columns([
         ((pl.col("delta_psi").abs() >= delta_psi_cutoff) & (pl.col("as_fdr") <= as_fdr_cutoff))
-        .alias("is_sig_target")
-    ]).sort(["is_sig_target", "as_fdr", "delta_psi"], descending=[True, False, True])
+        .alias("is_sig_target"),
+        pl.col("delta_psi").abs().alias("_abs_dpsi"),
+    ]).sort(["is_sig_target", "as_fdr", "_abs_dpsi"], descending=[True, False, True])
 
     df_compact = df_sorted.select(essential_cols)
 
@@ -433,7 +490,7 @@ def export_html_report(
     if round_exprs:
         df_compact = df_compact.with_columns(round_exprs)
 
-    raw_data_json = df_compact.to_pandas().to_json(orient="records", double_precision=15)
+    raw_data_json = df_compact.to_pandas().to_json(orient="records", double_precision=15).replace("</", "<\\/")
 
     # 10. Dynamically build gene -> pathways map from actual GO and KEGG enrichment results
     gene_pathway_map = {}
@@ -450,7 +507,7 @@ def export_html_report(
                             gene_pathway_map[g_clean] = {"go": [], "kegg": []}
                         if term not in gene_pathway_map[g_clean][key]:
                             gene_pathway_map[g_clean][key].append(term)
-    gene_pathway_json = json.dumps(gene_pathway_map)
+    gene_pathway_json = _safe_json_for_script(gene_pathway_map)
 
     # 11. Annotate candidate splicing target events using real GTF CDS structure and FASTA
     isoform_source_df = target_candidates
@@ -507,7 +564,7 @@ def export_html_report(
         """)
 
     isoform_table_rows_html = "\n".join(isoform_rows_list)
-    isoform_records_json = json.dumps(isoform_records_list)
+    isoform_records_json = _safe_json_for_script(isoform_records_list)
 
     # 12. Generate Self-Contained HTML Document
     full_html = f"""<!DOCTYPE html>
@@ -742,7 +799,7 @@ def export_html_report(
                         <span style="color: var(--blue-inc);">|ΔPSI| Cutoff (Effect Size):</span>
                         <span id="psi-val">{delta_psi_cutoff:.2f}</span>
                     </label>
-                    <input type="range" id="psi-slider" min="0.01" max="0.5" step="0.01" value="{delta_psi_cutoff}">
+                    <input type="range" id="psi-slider" min="0.01" max="{max(0.50, delta_psi_cutoff):.2f}" step="0.01" value="{delta_psi_cutoff}">
                 </div>
 
                 <div class="slider-group slider-fdr">
@@ -750,7 +807,7 @@ def export_html_report(
                         <span style="color: #4F46E5;">rMATS FDR Cutoff (Significance):</span>
                         <span id="fdr-val">{as_fdr_cutoff:.3f}</span>
                     </label>
-                    <input type="range" id="fdr-slider" min="0.001" max="0.1" step="0.005" value="{as_fdr_cutoff}">
+                    <input type="range" id="fdr-slider" min="0.001" max="{max(0.20, as_fdr_cutoff):.3f}" step="0.001" value="{as_fdr_cutoff}">
                 </div>
 
                 <button class="btn-download-csv" id="download-csv-btn">
@@ -1024,7 +1081,8 @@ def export_html_report(
         const isoformRecords = {isoform_records_json};
         const baseGoRecords = {go_records_json};
         const baseKeggRecords = {kegg_records_json};
-        const currentOrganism = "{organism}";
+        const enrichmentInputGenes = {enrichment_input_genes_json};
+        const currentOrganism = {organism_json};
         const liveGeneDataCache = new Map();
         let activeGeneQuery = "";
         let currentGoData = [];
@@ -1455,10 +1513,16 @@ def export_html_report(
             let chrom = info.chrom || "chr1";
             let nums = info.nums || [];
             if (!nums || nums.length === 0) {{
-                const coords = info.coordinates || "";
-                const mChr = coords.match(/(chr[0-9XYM]+)/i);
-                if (mChr) chrom = mChr[1].toLowerCase();
-                const coordClean = coords.replace(/^(chr[0-9XYM_]+):?/i, '');
+                const coords = (info.coordinates || "").trim();
+                const parts = coords.split(":");
+                let coordClean = coords;
+                if (parts.length >= 2) {{
+                    const rawChr = parts[0].trim();
+                    if (rawChr) {{
+                        chrom = /^([0-9]+|[XYM]|MT)$/i.test(rawChr) ? "chr" + rawChr : rawChr;
+                    }}
+                    coordClean = parts.slice(1).join(":");
+                }}
                 nums = (coordClean.match(/\\d+/g) || []).map(Number);
             }}
 
@@ -1711,6 +1775,14 @@ def export_html_report(
 
             }} else {{
                 // Default: SE (Skipped Exon / Cassette Exon)
+                const ex1 = info.ex1 || [nums[0], nums[1]];
+                const ex2 = info.ex2 || [nums[2], nums[3]];
+                const ex3 = info.ex3 || [nums[4], nums[5]];
+                x_min = Math.min(ex1[0], ex2[0], ex3[0]) - 250;
+                x_max = Math.max(ex1[1], ex2[1], ex3[1]) + 250;
+                tick_inc = "Inclusion Isoform (Exon Included)";
+                tick_exc = "Exclusion Isoform (Exon Skipped)";
+
                 traces.push({{ x: [ex1[0], ex3[1]], y: [2, 2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
                 traces.push({{ x: [ex1[0], ex3[1]], y: [-2, -2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
 
@@ -2415,38 +2487,133 @@ def export_html_report(
                 return;
             }}
 
+            const baseInputSet = new Set((enrichmentInputGenes || []).map(g => String(g).trim().toUpperCase()).filter(Boolean));
+            const isExactInitialSet = (activeSet.size === baseInputSet.size) && Array.from(activeSet).every(g => baseInputSet.has(g));
+
+            function logGamma(z) {{
+                const g = 7;
+                const p = [
+                    0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+                    771.32342877765313, -176.61502916214059, 12.507343278686905,
+                    -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7
+                ];
+                if (z < 0.5) {{
+                    return Math.log(Math.PI) - Math.log(Math.sin(Math.PI * z)) - logGamma(1 - z);
+                }}
+                z -= 1;
+                let x = p[0];
+                for (let i = 1; i < g + 2; i++) {{
+                    x += p[i] / (z + i);
+                }}
+                const t = z + g + 0.5;
+                return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(x);
+            }}
+
+            function logChoose(nVal, kVal) {{
+                if (kVal < 0 || kVal > nVal) return -Infinity;
+                if (kVal === 0 || kVal === nVal) return 0;
+                return logGamma(nVal + 1) - logGamma(kVal + 1) - logGamma(nVal - kVal + 1);
+            }}
+
+            function hypergeomUpperTail(kHits, popM, pathK, sampleN) {{
+                if (kHits <= 0) return 1.0;
+                const M = Math.max(popM, pathK, sampleN, 1);
+                const K = Math.min(Math.max(pathK, kHits), M);
+                const n = Math.min(Math.max(sampleN, kHits), M);
+                const maxHits = Math.min(K, n);
+                const denom = logChoose(M, n);
+                const logs = [];
+                let maxLog = -Infinity;
+                for (let i = kHits; i <= maxHits; i++) {{
+                    if (n - i > M - K) continue;
+                    const lp = logChoose(K, i) + logChoose(M - K, n - i) - denom;
+                    logs.push(lp);
+                    if (lp > maxLog) maxLog = lp;
+                }}
+                if (!logs.length || !isFinite(maxLog)) return 1.0;
+                let sumExp = 0.0;
+                for (let j = 0; j < logs.length; j++) {{
+                    sumExp += Math.exp(logs[j] - maxLog);
+                }}
+                const p = Math.exp(maxLog) * sumExp;
+                if (!isFinite(p)) return 1.0;
+                return Math.min(1.0, Math.max(1e-50, p));
+            }}
+
+            function parsePathwayDenominator(r, fallbackMin) {{
+                if (r.pathwaySize && Number(r.pathwaySize) > 0) {{
+                    return Math.max(Number(r.pathwaySize), fallbackMin);
+                }}
+                const ov = String(r.overlap || '');
+                if (ov.includes('/')) {{
+                    const denom = parseInt(ov.split('/')[1], 10);
+                    if (isFinite(denom) && denom > 0) return Math.max(denom, fallbackMin);
+                }}
+                return Math.max(fallbackMin, 1);
+            }}
+
             function buildProcessedEnrichment(records) {{
                 if (!records || !records.length) return [];
+                const nActive = activeSet.size;
+                if (nActive === 0) return [];
+
                 const matched = [];
                 records.forEach(r => {{
-                    const rawGenes = (r.genes || '').split(';').map(g => g.trim().toUpperCase()).filter(Boolean);
+                    const rawGenes = Array.from(new Set((r.genes || '').split(';').map(g => g.trim().toUpperCase()).filter(Boolean)));
                     const matching = rawGenes.filter(g => activeSet.has(g));
                     if (matching.length > 0) {{
-                        matched.push({{
-                            term: r.term,
-                            count: matching.length,
-                            overlap: `${{matching.length}}/${{activeGenes.length}}`,
-                            pvalue: r.pvalue,
-                            adjPvalue: r.adjPvalue,
-                            logP: parseFloat(r.logP || 0),
-                            genes: matching.join('; ')
-                        }});
+                        const pathK = parsePathwayDenominator(r, rawGenes.length);
+                        if (isExactInitialSet) {{
+                            const pNum = (r.rawPvalue !== undefined && r.rawPvalue !== null) ? Number(r.rawPvalue) : parseFloat(r.pvalue || 1.0);
+                            const adjNum = (r.rawAdjPvalue !== undefined && r.rawAdjPvalue !== null) ? Number(r.rawAdjPvalue) : parseFloat(r.adjPvalue || pNum);
+                            matched.push({{
+                                term: r.term,
+                                count: matching.length,
+                                overlap: r.overlap || `${{matching.length}}/${{pathK}}`,
+                                rawP: pNum,
+                                rawAdj: adjNum,
+                                pvalue: r.pvalue || pNum.toExponential(2),
+                                adjPvalue: r.adjPvalue || adjNum.toExponential(2),
+                                logP: parseFloat(r.logP || 0),
+                                genes: matching.join('; ')
+                            }});
+                        }} else {{
+                            const pNum = hypergeomUpperTail(matching.length, 20000, pathK, nActive);
+                            const logP = Number((-Math.log10(Math.max(pNum, 1e-50))).toFixed(2));
+                            matched.push({{
+                                term: r.term,
+                                count: matching.length,
+                                overlap: `${{matching.length}}/${{pathK}}`,
+                                rawP: pNum,
+                                rawAdj: pNum,
+                                pvalue: pNum.toExponential(2),
+                                adjPvalue: pNum.toExponential(2),
+                                logP: logP,
+                                genes: matching.join('; ')
+                            }});
+                        }}
                     }}
                 }});
 
-                if (matched.length > 0) {{
-                    return matched.sort((a,b) => b.logP - a.logP).slice(0, 10);
+                if (!matched.length) {{
+                    return [];
                 }}
 
-                return records.map(r => ({{
-                    term: r.term,
-                    count: (r.genes || '').split(';').length,
-                    overlap: r.overlap,
-                    pvalue: r.pvalue,
-                    adjPvalue: r.adjPvalue,
-                    logP: parseFloat(r.logP || 0),
-                    genes: r.genes
-                }})).slice(0, 10);
+                matched.sort((a, b) => a.rawP - b.rawP);
+
+                if (!isExactInitialSet) {{
+                    const m = matched.length;
+                    let cummin = 1.0;
+                    for (let idx = m - 1; idx >= 0; idx--) {{
+                        const rank = idx + 1;
+                        const adj = Math.min(cummin, (matched[idx].rawP * m) / rank);
+                        cummin = adj;
+                        matched[idx].rawAdj = adj;
+                        matched[idx].adjPvalue = adj.toExponential(2);
+                    }}
+                }}
+
+                return matched.slice(0, 10);
             }}
 
             const sortedGo = buildProcessedEnrichment(baseGoRecords);
@@ -2454,6 +2621,9 @@ def export_html_report(
 
             currentGoData = sortedGo;
             currentKeggData = sortedKegg;
+
+            const hasBaseGo = Array.isArray(baseGoRecords) && baseGoRecords.length > 0;
+            const hasBaseKegg = Array.isArray(baseKeggRecords) && baseKeggRecords.length > 0;
 
             if (goDiv && window.Plotly) {{
                 if (sortedGo.length) {{
@@ -2484,8 +2654,11 @@ def export_html_report(
                     }});
                     Plotly.Plots.resize(goDiv);
                 }} else {{
+                    const emptyGoTitle = hasBaseGo
+                        ? `<b>No pre-computed GO terms overlap active splicing targets under current cutoffs (|ΔPSI| ≥ ${{psiCut}}, FDR ≤ ${{fdrCut}})</b>`
+                        : "<b>GO enrichment unavailable: network offline without local GMT or no enriched terms found</b>";
                     Plotly.react(goDiv, [], {{
-                        title: "<b>Enrichr API query unavailable: network offline or server timeout</b>",
+                        title: emptyGoTitle,
                         paper_bgcolor: "#FFFFFF", plot_bgcolor: "#F8FAFC", height: 260
                     }});
                 }}
@@ -2520,16 +2693,21 @@ def export_html_report(
                     }});
                     Plotly.Plots.resize(keggDiv);
                 }} else {{
+                    const emptyKeggTitle = hasBaseKegg
+                        ? `<b>No pre-computed KEGG pathways overlap active splicing targets under current cutoffs (|ΔPSI| ≥ ${{psiCut}}, FDR ≤ ${{fdrCut}})</b>`
+                        : "<b>KEGG enrichment unavailable: network offline without local GMT or no enriched pathways found</b>";
                     Plotly.react(keggDiv, [], {{
-                        title: "<b>Enrichr API query unavailable: network offline or server timeout</b>",
+                        title: emptyKeggTitle,
                         paper_bgcolor: "#FFFFFF", plot_bgcolor: "#F8FAFC", height: 260
                     }});
                 }}
             }}
 
-            let noticeText = `✔ GO & KEGG Enrichment Generated for |ΔPSI| ≥ ${{psiCut}} & FDR ≤ ${{fdrCut}} • Active Splicing Targets: ${{activeGenes.length}}`;
+            let noticeText = `✔ GO & KEGG Enrichment Generated for |ΔPSI| ≥ ${{psiCut}} & FDR ≤ ${{fdrCut}} • Active Splicing Target Genes: ${{activeSet.size}}`;
             if (!sortedGo.length && !sortedKegg.length) {{
-                noticeText = "⚠️ Enrichr API query unavailable: network offline or server timeout (no synthetic mock pathways displayed)";
+                noticeText = (hasBaseGo || hasBaseKegg)
+                    ? `ℹ️ No pre-computed pathways overlap the ${{activeSet.size}} active target gene(s) at |ΔPSI| ≥ ${{psiCut}} & FDR ≤ ${{fdrCut}}.`
+                    : "⚠️ Enrichment unavailable: provide a local GMT file in inputs/genesets/ or connect to Enrichr (no synthetic pathways displayed)";
             }}
             const goNot = document.getElementById('go-notice');
             const keggNot = document.getElementById('kegg-notice');

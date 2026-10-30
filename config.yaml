@@ -21,6 +21,8 @@ inputs:
   base_dir: "./inputs"
   control_dir: "./inputs/control"
   treatment_dir: "./inputs/treatment"
+  lib_type: "fr-unstranded"
+  paired_samples: false
 
 outputs:
   clean_fq: "./outputs/01_clean_fq"
