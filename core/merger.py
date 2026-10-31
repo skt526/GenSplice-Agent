@@ -16,7 +16,7 @@ def merge_deg_and_rmats(
     deg_fdr_cutoff: float = DEFAULT_DEG_FDR_CUTOFF,
     as_fdr_cutoff: float = DEFAULT_AS_FDR_CUTOFF,
     deduplicate_genes: bool = True,
-    filter_noise: bool = DEFAULT_FILTER_NOISE,
+    filter_noise: bool = False,
     noise_log2fc_cutoff: float = NOISE_LOG2FC_CUTOFF,
     noise_delta_psi_cutoff: float = NOISE_DELTA_PSI_CUTOFF,
     noise_fdr_cutoff: float = NOISE_FDR_CUTOFF
@@ -172,6 +172,11 @@ def merge_deg_and_rmats(
         pl.col("inc_counts").fill_null(0) if "inc_counts" in merged.columns else pl.lit(0).alias("inc_counts"),
         pl.col("exc_counts").fill_null(0) if "exc_counts" in merged.columns else pl.lit(0).alias("exc_counts")
     ])
+
+    if "strand_rmats" in merged.columns:
+        merged = merged.with_columns(
+            pl.coalesce([pl.col("strand_rmats"), pl.col("strand")]).alias("strand")
+        ).drop("strand_rmats")
 
     # Remove temporary helper columns
     drop_cols = [c for c in ["join_key", "join_key_rmats", "gene_id_rmats", "geneSymbol_rmats"] if c in merged.columns]

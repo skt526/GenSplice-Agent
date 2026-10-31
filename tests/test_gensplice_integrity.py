@@ -13,10 +13,11 @@ from core.deg_calculator import run_deg_analysis
 from core.deg_loader import load_deg_data, parse_gtf_gene_map
 from core.enrichment import fetch_enrichment
 from core.fastp_parser import get_mean_read_length_from_fastp
+from core.fastq_detector import detect_fastq_samples_in_dir
 from core.isoform_annotator import annotate_isoform_events
 from core.merger import merge_deg_and_rmats
 from core.rmats_loader import load_rmats_data
-from visualizer.exon_structure import resolve_gene_exon_coords
+from visualizer.exon_structure import plot_exon_structure, resolve_gene_exon_coords
 from visualizer.report_exporter import _parse_replicate_values, export_html_report
 
 
@@ -451,12 +452,12 @@ class TestGenSpliceIntegrity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             gmt_path = os.path.join(tmpdir, "local.gmt")
             with open(gmt_path, "w", encoding="utf-8") as f:
-                f.write("DNA_Damage_Response\tdesc\tATM\tBRCA1\tATR\tRAD51\tCHEK2\n")
+                f.write("DNA_Damage_Response\tdesc\tATM\tBRCA1\tSLIDER_GENE\tATR\tRAD51\tCHEK2\n")
 
             html_path = os.path.join(tmpdir, "gensplice_report.html")
 
             # Include all 5 splicing event classes (SE, RI, MXE, A5SS, A3SS), 'NA' replicate,
-            # negative dPSI target, slider-reachable candidate (dPSI=0.04), and '</script>' in coordinates-safe test
+            # negative dPSI target, and slider-reachable candidate (dPSI=0.04)
             df_events = pl.DataFrame(
                 {
                     "geneSymbol": ["ATM", "BRCA1", "ADAM15", "SRSF4", "PDLIM7", "SLIDER_GENE"],
@@ -508,13 +509,23 @@ class TestGenSpliceIntegrity(unittest.TestCase):
                     ],
                 }
             )
+            # Add a second splicing event on ATM so multi-event stacked Sashimi overview (evIdx = -1) is exercised
+            df_second_atm = df_events.head(1).with_columns(
+                [
+                    pl.lit(0.28).alias("delta_psi"),
+                    pl.lit(0.002).alias("as_fdr"),
+                    pl.lit("11:2000-2100:2300-2420:2600-2700:+").alias("coordinates"),
+                    pl.lit("Inclusion").alias("splicing_status"),
+                ]
+            )
+            df_all_events = pl.concat([df_events, df_second_atm], how="vertical")
 
             # Temporarily place a local GMT in inputs/genesets only via monkeypatching fetch_enrichment default
             import visualizer.report_exporter as rep_mod
 
             orig_fetch = rep_mod.fetch_enrichment
-            rep_mod.fetch_enrichment = lambda genes, gene_sets, top_n=30: orig_fetch(
-                genes, gene_sets, top_n=top_n, local_gmt_path=gmt_path
+            rep_mod.fetch_enrichment = lambda genes, gene_sets, top_n=30, **kwargs: orig_fetch(
+                genes, gene_sets, top_n=top_n, local_gmt_path=gmt_path, **kwargs
             )
             try:
                 export_html_report(
@@ -522,7 +533,7 @@ class TestGenSpliceIntegrity(unittest.TestCase):
                     output_html_path=html_path,
                     delta_psi_cutoff=0.10,
                     as_fdr_cutoff=0.05,
-                    df_all_events=df_events,
+                    df_all_events=df_all_events,
                     organism='Homo sapiens "GRCh38"',
                 )
             finally:
@@ -620,14 +631,23 @@ vm.createContext(sandbox);
 vm.runInContext(jsCode + `
 ;globalThis.__testRun = function() {
     updateThresholds();
-    // Render Sashimi across ALL 5 splicing classes (especially SE which previously crashed on ex1!)
+    // Render Sashimi across ALL 5 splicing classes + multi-event stacked overview (evIdx = -1 on ATM)
     ['ATM', 'BRCA1', 'ADAM15', 'SRSF4', 'PDLIM7', 'SLIDER_GENE'].forEach(sym => {
         renderSashimiPlot(sym, 0);
         renderReplicateProfile(sym, 0);
     });
-    // Test Enrichment at initial cutoffs (ATM & BRCA1 active -> 2/5 overlap on DNA_Damage_Response)
+    renderSashimiPlot('ATM', -1);
+    const multiEventShapes = plotlyCalls.filter(c => c.id === 'plotly-sashimi-div').slice(-1)[0].shapes;
+
+    // Test Enrichment at initial cutoffs (ATM & BRCA1 active -> 2/6 overlap on DNA_Damage_Response)
     generateEnrichment();
     const initialGo = JSON.parse(JSON.stringify(currentGoData));
+
+    // Loosen PSI cutoff to 0.03 -> SLIDER_GENE (dPSI=0.04) becomes active via candidateGenes -> 3/6 overlap!
+    document.getElementById('psi-slider').value = '0.03';
+    updateThresholds();
+    generateEnrichment();
+    const loosenedGo = JSON.parse(JSON.stringify(currentGoData));
 
     // Tighten PSI cutoff to 0.65 -> only ADAM15 (dPSI=0.67) remains active, which is NOT in DNA_Damage_Response!
     // Must return [] (honest empty result), NEVER the fake fallback returning unmatched pathways!
@@ -636,13 +656,20 @@ vm.runInContext(jsCode + `
     generateEnrichment();
     const unmatchedGo = JSON.parse(JSON.stringify(currentGoData));
 
-    // Set PSI cutoff to 0.60 -> ATM (-0.62) and ADAM15 (+0.67) active -> 1/5 overlap (NOT 1/2!)
+    // Set PSI cutoff to 0.60 -> ATM (-0.62) and ADAM15 (+0.67) active -> 1/6 overlap (NOT 1/2!)
     document.getElementById('psi-slider').value = '0.60';
     updateThresholds();
     generateEnrichment();
     const subsetGo = JSON.parse(JSON.stringify(currentGoData));
 
-    return { initialGo, unmatchedGo, subsetGo, sashimiCalls: plotlyCalls.filter(c => c.id === 'plotly-sashimi-div').length };
+    return {
+        initialGo,
+        loosenedGo,
+        unmatchedGo,
+        subsetGo,
+        multiEventShapes,
+        sashimiCalls: plotlyCalls.filter(c => c.id === 'plotly-sashimi-div').length
+    };
 };`, sandbox);
 
 const out = sandbox.__testRun();
@@ -660,12 +687,283 @@ console.log(JSON.stringify(out));
                     check=True,
                 )
                 js_res = json.loads(proc.stdout.strip().splitlines()[-1])
-                self.assertGreaterEqual(js_res["sashimiCalls"], 6)
+                self.assertGreaterEqual(js_res["sashimiCalls"], 7)
+                self.assertGreaterEqual(js_res["multiEventShapes"], 6)
                 self.assertEqual(len(js_res["initialGo"]), 1)
-                self.assertEqual(js_res["initialGo"][0]["overlap"], "2/5")
+                self.assertEqual(js_res["initialGo"][0]["overlap"], "2/6")
+                self.assertEqual(len(js_res["loosenedGo"]), 1)
+                self.assertEqual(js_res["loosenedGo"][0]["overlap"], "3/6")
                 self.assertEqual(js_res["unmatchedGo"], [])
                 self.assertEqual(len(js_res["subsetGo"]), 1)
-                self.assertEqual(js_res["subsetGo"][0]["overlap"], "1/5")
+                self.assertEqual(js_res["subsetGo"][0]["overlap"], "1/6")
+
+    def test_fastq_detector_multilane_and_single_end_replicates(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+
+            # 1. Multi-lane Illumina files (_L001 + _L002 with _001 suffix) must group into 1 biological replicate
+            lane_dir = tmp_path / "multilane"
+            lane_dir.mkdir()
+            for fname in [
+                "CtrlA_S1_L001_R1_001.fastq.gz",
+                "CtrlA_S1_L002_R1_001.fastq.gz",
+                "CtrlA_S1_L001_R2_001.fastq.gz",
+                "CtrlA_S1_L002_R2_001.fastq.gz",
+            ]:
+                (lane_dir / fname).write_text("", encoding="utf-8")
+
+            res_lane = detect_fastq_samples_in_dir(str(lane_dir), "control")
+            self.assertEqual(len(res_lane), 1)
+            s0 = res_lane[0]
+            self.assertEqual(s0["read_type"], "paired")
+            self.assertEqual(s0["status"], "paired")
+            self.assertEqual(s0["lane_count"], 2)
+            self.assertEqual(len(s0["read1_lanes"]), 2)
+            self.assertEqual(len(s0["read2_lanes"]), 2)
+
+            # 2. Single-end biological replicates (ctrl_rep_1.fq.gz, _2, _3) must NOT mispair _1 & _2 + orphan _3!
+            se_dir = tmp_path / "single_end_reps"
+            se_dir.mkdir()
+            for fname in ["ctrl_rep_1.fq.gz", "ctrl_rep_2.fq.gz", "ctrl_rep_3.fq.gz"]:
+                (se_dir / fname).write_text("", encoding="utf-8")
+
+            res_se = detect_fastq_samples_in_dir(str(se_dir), "control")
+            self.assertEqual(len(res_se), 3)
+            self.assertTrue(all(s["read_type"] == "single" and s["status"] == "single_end" for s in res_se))
+
+            # 3. SRA paired-end (_1 / _2) must be recognized as paired-end
+            sra_dir = tmp_path / "sra_pe"
+            sra_dir.mkdir()
+            for fname in [
+                "SRR1039508_1.fq.gz",
+                "SRR1039508_2.fq.gz",
+                "SRR1039509_1.fq.gz",
+                "SRR1039509_2.fq.gz",
+            ]:
+                (sra_dir / fname).write_text("", encoding="utf-8")
+
+            res_sra = detect_fastq_samples_in_dir(str(sra_dir), "treatment")
+            self.assertEqual(len(res_sra), 2)
+            self.assertTrue(all(s["read_type"] == "paired" and s["status"] == "paired" for s in res_sra))
+
+            # 4. Explicit read_type_override="single" forces _1 / _2 replicates to be treated as single-end
+            res_override = detect_fastq_samples_in_dir(str(sra_dir), "treatment", read_type_override="single")
+            self.assertEqual(len(res_override), 4)
+            self.assertTrue(all(s["read_type"] == "single" and s["status"] == "single_end" for s in res_override))
+
+    def test_minus_strand_mxe_and_flanking_junction_transcript_selection(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fasta_path = os.path.join(tmpdir, "ref.fa")
+            gtf_path = os.path.join(tmpdir, "ref.gtf")
+
+            genome = list("C" * 2200)
+
+            def put_1based(start1: int, seq: str):
+                genome[start1 - 1 : start1 - 1 + len(seq)] = list(seq)
+
+            ex1_seq = "ATG" + ("GCT" * 9)  # 30 nt
+            alt_frameshift_seq = "GCTGGCGC"  # 8 nt
+            alt_inframe_seq = "GCT" * 5  # 15 nt
+            ex2_seq = "GTAAAC" + ("GCT" * 18)  # 60 nt (stop at codon 14 when preceded by 38 nt)
+            ex3_seq = ("GCT" * 9) + "TAA"  # 30 nt
+
+            # ------------------------------------------------------------------
+            # Part A: Minus-strand MXE (GENE_MXE_MINUS on '-' strand)
+            # In rMATS MXE on '-' strand:
+            #   IncLevel / IJC = 2ndExon (ex2b, higher genomic coords [1701, 1708] = 8 nt frameshift)
+            #   Skipping / SJC = 1stExon (ex2a, lower genomic coords [1681, 1695] = 15 nt in-frame)
+            # ------------------------------------------------------------------
+            put_1based(1801, _revcomp(ex1_seq))
+            put_1based(1701, _revcomp(alt_frameshift_seq))
+            put_1based(1681, _revcomp(alt_inframe_seq))
+            put_1based(1601, _revcomp(ex2_seq))
+            put_1based(1501, _revcomp(ex3_seq))
+
+            # ------------------------------------------------------------------
+            # Part B: Flanking-junction-aware transcript selection (GENE_MULTI_TX on '+' strand)
+            #   TX_WRONG_CANON has MANE_Select tag and longer CDS (150 nt: [101,160] + [401,490]),
+            #   but does NOT share flanking splice sites of cassette event chr1:200-230:250-258:300-360:+.
+            #   TX_FLANK_MATCH has exons [201,230], [301,360], [501,530] matching BOTH flanking junctions!
+            # ------------------------------------------------------------------
+            put_1based(101, "ATG" + ("GCT" * 19))  # 60 nt
+            put_1based(401, ("GCT" * 29) + "TAA")  # 90 nt
+            put_1based(201, ex1_seq)
+            put_1based(251, alt_frameshift_seq)
+            put_1based(301, ex2_seq)
+            put_1based(501, ex3_seq)
+
+            with open(fasta_path, "w", encoding="utf-8") as f:
+                f.write(">chr1\n")
+                seq_str = "".join(genome)
+                for idx in range(0, len(seq_str), 80):
+                    f.write(seq_str[idx : idx + 80] + "\n")
+
+            gtf_lines = [
+                # GENE_MXE_MINUS ('-' strand, canonical GTF includes 15 nt in-frame ex2a [1681,1695])
+                'chr1\ttest\texon\t1801\t1830\t.\t-\t.\tgene_id "ENSG_MXE"; gene_name "GENE_MXE_MINUS"; transcript_id "TX_MXE";',
+                'chr1\ttest\tCDS\t1801\t1830\t.\t-\t0\tgene_id "ENSG_MXE"; gene_name "GENE_MXE_MINUS"; transcript_id "TX_MXE";',
+                'chr1\ttest\texon\t1681\t1695\t.\t-\t.\tgene_id "ENSG_MXE"; gene_name "GENE_MXE_MINUS"; transcript_id "TX_MXE";',
+                'chr1\ttest\tCDS\t1681\t1695\t.\t-\t0\tgene_id "ENSG_MXE"; gene_name "GENE_MXE_MINUS"; transcript_id "TX_MXE";',
+                'chr1\ttest\texon\t1601\t1660\t.\t-\t.\tgene_id "ENSG_MXE"; gene_name "GENE_MXE_MINUS"; transcript_id "TX_MXE";',
+                'chr1\ttest\tCDS\t1601\t1660\t.\t-\t0\tgene_id "ENSG_MXE"; gene_name "GENE_MXE_MINUS"; transcript_id "TX_MXE";',
+                'chr1\ttest\texon\t1501\t1530\t.\t-\t.\tgene_id "ENSG_MXE"; gene_name "GENE_MXE_MINUS"; transcript_id "TX_MXE";',
+                'chr1\ttest\tCDS\t1504\t1530\t.\t-\t0\tgene_id "ENSG_MXE"; gene_name "GENE_MXE_MINUS"; transcript_id "TX_MXE";',
+                # GENE_MULTI_TX: TX_WRONG_CANON (MANE_Select, incompatible junctions)
+                'chr1\ttest\texon\t101\t160\t.\t+\t.\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_WRONG_CANON"; tag "MANE_Select";',
+                'chr1\ttest\tCDS\t101\t160\t.\t+\t0\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_WRONG_CANON"; tag "MANE_Select";',
+                'chr1\ttest\texon\t401\t490\t.\t+\t.\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_WRONG_CANON"; tag "MANE_Select";',
+                'chr1\ttest\tCDS\t401\t487\t.\t+\t0\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_WRONG_CANON"; tag "MANE_Select";',
+                # GENE_MULTI_TX: TX_FLANK_MATCH (compatible flanking splice sites 230 and 301)
+                'chr1\ttest\texon\t201\t230\t.\t+\t.\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_FLANK_MATCH";',
+                'chr1\ttest\tCDS\t201\t230\t.\t+\t0\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_FLANK_MATCH";',
+                'chr1\ttest\texon\t301\t360\t.\t+\t.\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_FLANK_MATCH";',
+                'chr1\ttest\tCDS\t301\t360\t.\t+\t0\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_FLANK_MATCH";',
+                'chr1\ttest\texon\t501\t530\t.\t+\t.\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_FLANK_MATCH";',
+                'chr1\ttest\tCDS\t501\t527\t.\t+\t0\tgene_id "ENSG_MTX"; gene_name "GENE_MULTI_TX"; transcript_id "TX_FLANK_MATCH";',
+            ]
+            with open(gtf_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(gtf_lines) + "\n")
+
+            df_test = pl.DataFrame(
+                {
+                    "geneSymbol": ["GENE_MXE_MINUS", "GENE_MXE_MINUS", "GENE_MULTI_TX"],
+                    "event_type": ["MXE", "MXE", "SE"],
+                    "coordinates": [
+                        "chr1:1600-1660:1680-1695:1700-1708:1800-1830:-",
+                        "chr1:1600-1660:1680-1695:1700-1708:1800-1830:-",
+                        "chr1:200-230:250-258:300-360:+",
+                    ],
+                    "delta_psi": [0.60, -0.60, 0.50],
+                    "log2FoldChange": [0.1, 0.1, 0.2],
+                    "as_fdr": [0.001, 0.001, 0.001],
+                }
+            )
+            annotated = annotate_isoform_events(df_test, gtf_path=gtf_path, fasta_path=fasta_path)
+
+            # Row 0: '-' strand MXE with dPSI = +0.60 -> favors 2ndExon [1701,1708] (8 nt frameshift -> NMD Sensitive!)
+            r_mxe_inc = annotated.iloc[0]
+            self.assertEqual(r_mxe_inc["nmd_prediction"], "NMD Sensitive (>50 nt rule)")
+            self.assertIn("Frame-Shift", r_mxe_inc["cds_frame"])
+
+            # Row 1: '-' strand MXE with dPSI = -0.60 -> favors 1stExon [1681,1695] (15 nt in-frame canonical ORF!)
+            r_mxe_exc = annotated.iloc[1]
+            self.assertIn("Escapes NMD", r_mxe_exc["nmd_prediction"])
+            self.assertEqual(r_mxe_exc["impairment_tier"], "🔵 Canonical ORF Preserved")
+
+            # Row 2: Flanking-junction-compatible transcript TX_FLANK_MATCH chosen over incompatible MANE_Select
+            r_mtx = annotated.iloc[2]
+            self.assertEqual(r_mtx["transcript_id"], "TX_FLANK_MATCH")
+            self.assertEqual(r_mtx["nmd_prediction"], "NMD Sensitive (>50 nt rule)")
+
+            # Verify Sashimi MXE '-' strand track assignment uses Exon 2B on Top (Inclusion) track
+            fig_mxe = plot_exon_structure(
+                "GENE_MXE_MINUS",
+                "MXE",
+                "chr1:1600-1660:1680-1695:1700-1708:1800-1830:-",
+                inc_counts=80,
+                exc_counts=15,
+                delta_psi=0.60,
+            )
+            trace_texts = [
+                txt
+                for tr in fig_mxe.data
+                for txt in (tr.text if isinstance(tr.text, (list, tuple)) else ([tr.text] if tr.text else []))
+            ]
+            self.assertIn("Exon 2B Reads: 80", trace_texts)
+            self.assertIn("Exon 2A Reads: 15", trace_texts)
+
+    def test_report_only_cli_and_metrics_summary(self):
+        import sys
+        import yaml
+
+        repo_root = Path(__file__).resolve().parent.parent
+        pipeline_script = repo_root / "run_pipeline.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            ref_fa = tmp_path / "ref.fa"
+            ref_gtf = tmp_path / "ref.gtf"
+            ref_fa.write_text(">chr1\n" + ("ATG" + "GCT" * 59 + "TAA") + "\n", encoding="utf-8")
+            ref_gtf.write_text(
+                'chr1\ttest\texon\t1\t60\t.\t+\t.\tgene_id "ENSG1"; gene_name "SPLICE_ONLY"; transcript_id "TX1";\n'
+                'chr1\ttest\tCDS\t1\t60\t.\t+\t0\tgene_id "ENSG1"; gene_name "SPLICE_ONLY"; transcript_id "TX1";\n'
+                'chr1\ttest\texon\t121\t183\t.\t+\t.\tgene_id "ENSG1"; gene_name "SPLICE_ONLY"; transcript_id "TX1";\n'
+                'chr1\ttest\tCDS\t121\t180\t.\t+\t0\tgene_id "ENSG1"; gene_name "SPLICE_ONLY"; transcript_id "TX1";\n',
+                encoding="utf-8",
+            )
+
+            out_dir = tmp_path / "outputs"
+            deg_dir = out_dir / "03_deg"
+            rmats_dir = out_dir / "04_rmats"
+            deg_dir.mkdir(parents=True)
+            rmats_dir.mkdir(parents=True)
+
+            # SPLICE_ONLY has near-zero log2FC (0.02, fdr=0.95) -> must NOT be dropped by filter_noise!
+            # DEG_AND_AS has |log2FC| = 2.1, fdr = 0.001 -> significant DEG + AS
+            # BG_GENE is non-significant background
+            (deg_dir / "deg_result.csv").write_text(
+                "gene_id,log2FoldChange,deg_pvalue,deg_fdr,stat_engine\n"
+                "ENSG1,0.02,0.90,0.95,PyDESeq2 (Negative Binomial Wald)\n"
+                "ENSG2,2.10,0.0001,0.001,PyDESeq2 (Negative Binomial Wald)\n"
+                "ENSG3,-0.01,0.95,0.99,PyDESeq2 (Negative Binomial Wald)\n",
+                encoding="utf-8",
+            )
+
+            se_rows = [
+                "ID\tGeneID\tgeneSymbol\tchr\tstrand\texonStart_0base\texonEnd\tupstreamES\tupstreamEE\tdownstreamES\tdownstreamEE\tIJC_SAMPLE_1\tSJC_SAMPLE_1\tIJC_SAMPLE_2\tSJC_SAMPLE_2\tPValue\tFDR\tIncLevel1\tIncLevel2\tIncLevelDifference",
+                "1\tENSG1\tSPLICE_ONLY\tchr1\t+\t70\t85\t0\t60\t120\t183\t30,28\t5,4\t4,5\t29,31\t0.0001\t0.001\t0.85,0.87\t0.12,0.14\t0.73",
+                "2\tENSG2\tDEG_AND_AS\tchr1\t+\t70\t85\t0\t60\t120\t183\t5,6\t25,28\t28,30\t5,4\t0.0002\t0.002\t0.16,0.17\t0.85,0.88\t-0.69",
+                "3\tENSG3\tBG_GENE\tchr1\t+\t70\t85\t0\t60\t120\t183\t15,16\t15,14\t15,15\t15,15\t0.95\t0.98\t0.50,0.53\t0.50,0.50\t0.01",
+            ]
+            (rmats_dir / "SE.MATS.JC.txt").write_text("\n".join(se_rows) + "\n", encoding="utf-8")
+
+            gmt_dir = tmp_path / "inputs" / "genesets"
+            gmt_dir.mkdir(parents=True)
+            (gmt_dir / "custom_GO.gmt").write_text(
+                "Pathway_A\tdesc\tSPLICE_ONLY\tDEG_AND_AS\tG3\tG4\n", encoding="utf-8"
+            )
+            (gmt_dir / "custom_KEGG.gmt").write_text(
+                "KEGG_Pathway_A\tdesc\tSPLICE_ONLY\tDEG_AND_AS\tG3\tG4\n", encoding="utf-8"
+            )
+
+            cfg_file = tmp_path / "config.yaml"
+            cfg_data = {
+                "reference": {
+                    "organism": "human",
+                    "fasta": str(ref_fa),
+                    "gtf": str(ref_gtf),
+                    "star_index": str(tmp_path / "star_idx"),
+                },
+                "inputs": {"base_dir": str(tmp_path / "inputs")},
+                "splicing": {"min_junction_reads": 10, "delta_psi_cutoff": 0.10, "fdr_cutoff": 0.05},
+                "outputs": {
+                    "clean_fq": str(out_dir / "01_clean_fq"),
+                    "aligned_bam": str(out_dir / "02_aligned_bam"),
+                    "deg": str(deg_dir),
+                    "rmats": str(rmats_dir),
+                    "report": str(out_dir / "gensplice_report.html"),
+                },
+            }
+            cfg_file.write_text(yaml.safe_dump(cfg_data), encoding="utf-8")
+
+            res = subprocess.run(
+                [sys.executable, str(pipeline_script), "--config", str(cfg_file), "--report-only"],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stdout + "\n" + res.stderr)
+            self.assertTrue((out_dir / "gensplice_report.html").exists())
+            metrics_path = out_dir / "manuscript_metrics_summary.json"
+            prov_path = out_dir / "pipeline_provenance.json"
+            self.assertTrue(metrics_path.exists())
+            self.assertTrue(prov_path.exists())
+
+            metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+            self.assertEqual(metrics["counts"]["splicing_significant_genes"], 2)
+            self.assertEqual(metrics["counts"]["splicing_only_genes_non_deg"], 1)
+            self.assertEqual(metrics["engines"]["deg_engine"], "PyDESeq2 (Negative Binomial Wald)")
 
     def test_pipeline_dry_run_preserves_existing_outputs(self):
         import gzip

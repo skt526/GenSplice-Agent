@@ -11,6 +11,8 @@ Light Mode interactive HTML report with:
 import os
 import json
 import math
+import inspect
+import urllib.parse
 import polars as pl
 import plotly.graph_objects as go
 from visualizer.as_volcano_plot import build_as_volcano_plot
@@ -61,13 +63,52 @@ def export_html_report(
     df_all_events: pl.DataFrame = None,
     fasta_path: str = None,
     gtf_path: str = None,
-    organism: str = "Homo sapiens"
+    organism: str = "Homo sapiens",
+    ncbi_email: str = "skt526@gmail.com",
+    pipeline_metadata: dict = None,
+    background_size: int = None
 ) -> str:
     """
     Exports a self-contained Light Mode interactive HTML report with an Alternative Splicing Volcano Plot
     and downstream functional validation workflows.
     """
-    os.makedirs(os.path.dirname(output_html_path), exist_ok=True)
+    os.makedirs(os.path.dirname(output_html_path) or ".", exist_ok=True)
+    meta_info = dict(pipeline_metadata or {})
+
+    # Determine DEG statistical engine provenance & expressed gene universe
+    deg_engine_label = meta_info.get("deg_engine")
+    if not deg_engine_label and df_merged is not None and "stat_engine" in df_merged.columns:
+        non_null_engines = [
+            str(x).strip() for x in df_merged["stat_engine"].drop_nulls().unique().to_list()
+            if str(x).strip() and str(x).strip().lower() != "none"
+        ]
+        if non_null_engines:
+            deg_engine_label = non_null_engines[0]
+    if not deg_engine_label:
+        deg_engine_label = "External / Pre-computed DEG Table"
+
+    rmats_mode_label = str(meta_info.get("rmats_mode", "rMATS-turbo (JC, ΔPSI = Treatment − Control)"))
+    expressed_gene_count = 0
+    if df_merged is not None and df_merged.height > 0:
+        if "gene_id" in df_merged.columns:
+            expressed_gene_count = int(df_merged["gene_id"].drop_nulls().n_unique())
+        else:
+            expressed_gene_count = int(df_merged.height)
+
+    if background_size is not None and int(background_size) > 0:
+        enrichment_bg_size = int(background_size)
+        bg_source_desc = f"N = {enrichment_bg_size:,} (configured universe)"
+    elif expressed_gene_count >= 1000:
+        enrichment_bg_size = expressed_gene_count
+        bg_source_desc = f"N = {enrichment_bg_size:,} expressed genes"
+    else:
+        enrichment_bg_size = 20000
+        bg_source_desc = "N = 20,000 coding genes"
+
+    tool_versions_map = meta_info.get("tool_versions") or {}
+    tool_ver_summary = " • ".join(f"{k}: {v}" for k, v in tool_versions_map.items() if v)
+    ncbi_email_clean = (str(ncbi_email).strip() if ncbi_email else "skt526@gmail.com") or "skt526@gmail.com"
+    ncbi_email_encoded = urllib.parse.quote(ncbi_email_clean, safe="")
 
     if df_all_events is None:
         df_all_events = df_merged
@@ -156,6 +197,7 @@ def export_html_report(
         top_gene_symbol = row0.get("geneSymbol") or ""
         top_coords = row0.get("coordinates") or "N/A"
         top_event = row0.get("event_type") or "SE"
+        top_strand = row0.get("strand")
         top_delta_psi = float(row0.get("delta_psi", 0.0) if row0.get("delta_psi") is not None else 0.0)
         top_inc_counts = int(row0.get("inc_counts", 0) if row0.get("inc_counts") is not None else 0)
         top_exc_counts = int(row0.get("exc_counts", 0) if row0.get("exc_counts") is not None else 0)
@@ -166,7 +208,8 @@ def export_html_report(
             coordinates=top_coords,
             inc_counts=top_inc_counts,
             exc_counts=top_exc_counts,
-            delta_psi=top_delta_psi
+            delta_psi=top_delta_psi,
+            strand=top_strand
         )
         sashimi_html = fig_sashimi.to_html(full_html=False, include_plotlyjs=False, div_id="plotly-sashimi-div")
         sashimi_title_text = f"<b>{top_gene_symbol} Exon Structure & Splicing Sashimi Plot</b> ({top_event} | ΔPSI = {top_delta_psi:+.2f})"
@@ -242,10 +285,11 @@ def export_html_report(
             sym_upper = sym_clean.upper()
             ev = r.get("event_type", "SE")
             coords = r.get("coordinates", "")
+            raw_strand = r.get("strand")
             dpsi = float(r.get("delta_psi", 0.0) if r.get("delta_psi") is not None else 0.0)
             as_fdr_val = float(r.get("as_fdr", 1.0) if r.get("as_fdr") is not None else 1.0)
             as_pval_val = float(r.get("as_pvalue", 1.0) if r.get("as_pvalue") is not None else 1.0)
-            c_info = resolve_gene_exon_coords(sym_clean, ev, coords)
+            c_info = resolve_gene_exon_coords(sym_clean, ev, coords, strand=raw_strand)
             inc_c = int(r.get("inc_counts", 0) if r.get("inc_counts") is not None else 0)
             exc_c = int(r.get("exc_counts", 0) if r.get("exc_counts") is not None else 0)
             entry = {
@@ -253,6 +297,7 @@ def export_html_report(
                 "event_type": ev,
                 "coordinates": coords if coords and coords != "N/A" else "N/A",
                 "chrom": c_info["chrom"],
+                "strand": c_info.get("strand", "+"),
                 "delta_psi": dpsi,
                 "inc_counts": inc_c,
                 "exc_counts": exc_c,
@@ -360,6 +405,7 @@ def export_html_report(
             "event_type": top_event,
             "coordinates": top_coords,
             "chrom": c_info["chrom"],
+            "strand": c_info.get("strand", "+"),
             "delta_psi": float(top_delta_psi),
             "inc_counts": top_inc_counts,
             "exc_counts": top_exc_counts,
@@ -395,8 +441,27 @@ def export_html_report(
 
     # Pre-generate GO & KEGG Enrichment for Significant Splicing Targets
     kegg_lib = "KEGG_2019_Mouse" if ("mouse" in str(organism).lower() or "mus" in str(organism).lower()) else "KEGG_2021_Human"
-    df_go = fetch_enrichment(splicing_genes, gene_sets=["GO_Biological_Process_2023"], top_n=30) if splicing_genes else None
-    df_kegg = fetch_enrichment(splicing_genes, gene_sets=[kegg_lib], top_n=30) if splicing_genes else None
+
+    def _call_enrichment(genes, gsets):
+        if not genes:
+            return None
+        try:
+            sig_params = inspect.signature(fetch_enrichment).parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+            if has_var_kw or ("background" in sig_params and "candidate_universe" in sig_params):
+                return fetch_enrichment(
+                    genes,
+                    gene_sets=gsets,
+                    top_n=30,
+                    background=enrichment_bg_size,
+                    candidate_universe=candidate_symbols
+                )
+        except Exception:
+            pass
+        return fetch_enrichment(genes, gene_sets=gsets, top_n=30)
+
+    df_go = _call_enrichment(splicing_genes, ["GO_Biological_Process_2023"])
+    df_kegg = _call_enrichment(splicing_genes, [kegg_lib])
 
     def _parse_pathway_size(overlap_str: str) -> int:
         if overlap_str and "/" in str(overlap_str):
@@ -413,6 +478,8 @@ def export_html_report(
             adj_pval = float(r.get('Adjusted P-value', pval))
             log_p = round(-math.log10(max(pval, 1e-50)), 2) if pval > 0 else 50.0
             ov_str = str(r.get('Overlap', ''))
+            genes_str = str(r.get('Genes', ''))
+            cand_genes_str = str(r.get('Candidate_Genes') or genes_str)
             go_records.append({
                 "term": str(r.get('Term', '')),
                 "overlap": ov_str,
@@ -422,7 +489,8 @@ def export_html_report(
                 "pvalue": f"{pval:.2e}",
                 "adjPvalue": f"{adj_pval:.2e}",
                 "logP": log_p,
-                "genes": str(r.get('Genes', ''))
+                "genes": genes_str,
+                "candidateGenes": cand_genes_str
             })
 
     kegg_records = []
@@ -432,6 +500,8 @@ def export_html_report(
             adj_pval = float(r.get('Adjusted P-value', pval))
             log_p = round(-math.log10(max(pval, 1e-50)), 2) if pval > 0 else 50.0
             ov_str = str(r.get('Overlap', ''))
+            genes_str = str(r.get('Genes', ''))
+            cand_genes_str = str(r.get('Candidate_Genes') or genes_str)
             kegg_records.append({
                 "term": str(r.get('Term', '')),
                 "overlap": ov_str,
@@ -441,7 +511,8 @@ def export_html_report(
                 "pvalue": f"{pval:.2e}",
                 "adjPvalue": f"{adj_pval:.2e}",
                 "logP": log_p,
-                "genes": str(r.get('Genes', ''))
+                "genes": genes_str,
+                "candidateGenes": cand_genes_str
             })
 
     go_records_json = _safe_json_for_script(go_records)
@@ -779,6 +850,12 @@ def export_html_report(
     <div class="header">
         <h1>🧬 GenSplice-Agent Interactive Light Report</h1>
         <p>Alternative Splicing Volcano Plot & Downstream Functional Validation Engine</p>
+        <div style="margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: #334155;">
+            <span class="badge" style="background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE;"><b>DEG Engine:</b> {deg_engine_label}</span>
+            <span class="badge" style="background:#F0FDF4; color:#15803D; border:1px solid #BBF7D0;"><b>Splicing Engine:</b> {rmats_mode_label}</span>
+            <span class="badge" style="background:#F8FAFC; color:#475569; border:1px solid #CBD5E1;"><b>ORA Universe:</b> {bg_source_desc}</span>
+            <span class="badge" style="background:#F8FAFC; color:#475569; border:1px solid #CBD5E1;"><b>Organism:</b> {organism}</span>
+        </div>
     </div>
 
     <!-- Alternative Splicing Volcano Plot Section -->
@@ -1067,12 +1144,13 @@ def export_html_report(
     </div>
 
     <div class="footer">
-        Generated automatically by GenSplice-Agent Pipeline • Light Mode Theme
+        Generated automatically by GenSplice-Agent Pipeline • Light Mode Theme • DEG: {deg_engine_label} • {rmats_mode_label}{(' • ' + tool_ver_summary) if tool_ver_summary else ''}
     </div>
 
     <!-- Real-Time Threshold, Point Color Recalculation & Dynamic CSV Script -->
     <script>
         const totalSplicingCount = {kpis['total']};
+        const enrichmentBgSize = {enrichment_bg_size};
         const rawGeneData = {raw_data_json};
         const genePathways = {gene_pathway_json};
         const sashimiGeneData = {sashimi_data_json};
@@ -1110,7 +1188,7 @@ def export_html_report(
         // NCBI E-utilities Rate Limiter & Resilience Layer (NCBI max 3 req/sec per IP)
         let lastNcbiRequestTime = 0;
         const MIN_NCBI_INTERVAL_MS = 380; // Strictly throttled to ~2.6 req/sec to prevent HTTP 429
-        const NCBI_TOOL_PARAMS = "tool=GenSpliceAgent&email=gensplice_report%40ncbi.nlm.nih.gov";
+        const NCBI_TOOL_PARAMS = "tool=GenSpliceAgent&email={ncbi_email_encoded}";
 
         async function safeNcbiFetch(url, maxRetries = 2) {{
             const separator = url.includes("?") ? "&" : "?";
@@ -1485,6 +1563,141 @@ def export_html_report(
             }}
 
             const evIdx = parseInt(eventIndex !== undefined && eventIndex !== null ? eventIndex : 0, 10);
+
+            // Multi-Event Stacked Genomic Overview when 'All Events' (evIdx === -1) is selected
+            if (evIdx === -1 && events.length > 1) {{
+                const validEvs = events.filter(ev => ev && ev.valid && Array.isArray(ev.nums) && ev.nums.length >= 6);
+                if (!validEvs.length) {{
+                    Plotly.react(sashimiDiv, [], {{
+                        title: `<b>Genomic exon coordinates incomplete across events for ${{geneSymbol}}</b>`,
+                        paper_bgcolor: "#FFFFFF", plot_bgcolor: "#F8FAFC",
+                        xaxis: {{ showgrid: false, showticklabels: false }},
+                        yaxis: {{ showgrid: false, showticklabels: false }},
+                        height: 260
+                    }});
+                    return;
+                }}
+
+                const primaryChrom = validEvs[0].chrom || "chr1";
+                const sameChromEvs = validEvs.filter(ev => (ev.chrom || "chr1") === primaryChrom);
+                const multiShapes = [];
+                const multiTraces = [];
+                const tickVals = [];
+                const tickTexts = [];
+                let globalMin = Infinity;
+                let globalMax = -Infinity;
+
+                function addMultiBox(x0, x1, y_c, h, col, label, tip) {{
+                    if (x0 < globalMin) globalMin = x0;
+                    if (x1 > globalMax) globalMax = x1;
+                    multiShapes.push({{
+                        type: "rect",
+                        x0: x0, x1: x1,
+                        y0: y_c - h / 2, y1: y_c + h / 2,
+                        fillcolor: col,
+                        line: {{ color: "#0F172A", width: 1.3 }},
+                        layer: "above"
+                    }});
+                    multiTraces.push({{
+                        x: [(x0 + x1) / 2], y: [y_c],
+                        mode: "markers", marker: {{ size: 1, color: "rgba(0,0,0,0)" }},
+                        name: label, showlegend: false,
+                        hovertemplate: (tip || `<b>${{label}}</b><br>Coords: ${{primaryChrom}}:${{x0.toLocaleString()}}-${{x1.toLocaleString()}}`) + "<extra></extra>"
+                    }});
+                }}
+
+                sameChromEvs.forEach((ev, idx) => {{
+                    const y_c = (sameChromEvs.length - 1 - idx) * 3.0;
+                    const evType = (ev.event_type || "SE").toUpperCase();
+                    const dpsiVal = parseFloat(ev.delta_psi || 0);
+                    const sgn = dpsiVal >= 0 ? "+" : "";
+                    const incC = ev.inc_counts || 0;
+                    const excC = ev.exc_counts || 0;
+                    const evNums = ev.nums || [];
+                    const evMin = Math.min(...evNums);
+                    const evMax = Math.max(...evNums);
+                    if (evMin < globalMin) globalMin = evMin;
+                    if (evMax > globalMax) globalMax = evMax;
+
+                    tickVals.push(y_c);
+                    tickTexts.push(`<b>E${{idx + 1}}: ${{evType}} (${{sgn}}${{dpsiVal.toFixed(2)}})</b>`);
+
+                    multiTraces.push({{
+                        x: [evMin, evMax], y: [y_c, y_c], mode: "lines",
+                        line: {{ color: "#94A3B8", width: 2, dash: "dash" }},
+                        hoverinfo: "skip", showlegend: false
+                    }});
+
+                    if (evType === "MXE" && evNums.length >= 8) {{
+                        const ex1 = ev.ex1 || [evNums[0], evNums[1]];
+                        const ex2a = ev.ex2a || [evNums[2], evNums[3]];
+                        const ex2b = ev.ex2b || [evNums[4], evNums[5]];
+                        const ex3 = ev.ex3 || [evNums[6], evNums[7]];
+                        addMultiBox(ex1[0], ex1[1], y_c, 0.8, "#2563EB", `E${{idx + 1}} Exon 1`);
+                        addMultiBox(ex2a[0], ex2a[1], y_c, 0.8, "#EF4444", `E${{idx + 1}} Exon 2A`);
+                        addMultiBox(ex2b[0], ex2b[1], y_c, 0.8, "#9333EA", `E${{idx + 1}} Exon 2B`);
+                        addMultiBox(ex3[0], ex3[1], y_c, 0.8, "#2563EB", `E${{idx + 1}} Exon 3`);
+                    }} else if (evType === "RI") {{
+                        const ex1 = ev.ex1 || [evNums[0], evNums[1]];
+                        const ex3 = ev.ex3 || [evNums[4], evNums[5]];
+                        const ri = ev.ri_intron || [Math.min(ex1[1], ex3[0]), Math.max(ex1[1], ex3[0])];
+                        addMultiBox(ex1[0], ex1[1], y_c, 0.8, "#2563EB", `E${{idx + 1}} Upstream Exon`);
+                        addMultiBox(ri[0], ri[1], y_c, 0.5, "#F59E0B", `E${{idx + 1}} Retained Intron`);
+                        addMultiBox(ex3[0], ex3[1], y_c, 0.8, "#2563EB", `E${{idx + 1}} Downstream Exon`);
+                    }} else if (evType === "A5SS" || evType === "A3SS") {{
+                        const flk = ev.ex_flank || [evNums[0], evNums[1]];
+                        const core = ev.ex_core || [evNums[4], evNums[5]];
+                        const ext = ev.ex_ext || [evNums[2], evNums[3]];
+                        addMultiBox(flk[0], flk[1], y_c, 0.8, "#2563EB", `E${{idx + 1}} Flanking Exon`);
+                        addMultiBox(core[0], core[1], y_c, 0.8, "#2563EB", `E${{idx + 1}} Core Exon`);
+                        addMultiBox(ext[0], ext[1], y_c, 0.8, "#EF4444", `E${{idx + 1}} Alt Splice Extension`);
+                    }} else {{
+                        const ex1 = ev.ex1 || [evNums[0], evNums[1]];
+                        const ex2 = ev.ex2 || [evNums[2], evNums[3]];
+                        const ex3 = ev.ex3 || [evNums[4], evNums[5]];
+                        addMultiBox(ex1[0], ex1[1], y_c, 0.8, "#2563EB", `E${{idx + 1}} Exon 1`);
+                        addMultiBox(ex2[0], ex2[1], y_c, 0.8, "#EF4444", `E${{idx + 1}} Alt Exon 2`);
+                        addMultiBox(ex3[0], ex3[1], y_c, 0.8, "#2563EB", `E${{idx + 1}} Exon 3`);
+                    }}
+
+                    multiTraces.push({{
+                        x: [(evMin + evMax) / 2], y: [y_c + 0.85],
+                        mode: "text",
+                        text: [`${{evType}} | Inc: ${{incC}} / Skip: ${{excC}} (ΔPSI=${{sgn}}${{dpsiVal.toFixed(2)}})`],
+                        textposition: "top center",
+                        textfont: {{ color: dpsiVal >= 0 ? "#1D4ED8" : "#BE123C", size: 11, family: "Arial Bold" }},
+                        showlegend: false, hoverinfo: "skip"
+                    }});
+                }});
+
+                const titleElemMulti = document.getElementById('sashimi-title-text');
+                if (titleElemMulti) {{
+                    titleElemMulti.innerHTML = `<b>${{geneSymbol}} Multi-Event Stacked Genomic Overview</b> (${{sameChromEvs.length}} events on ${{primaryChrom}})`;
+                }}
+
+                const multiHeight = Math.max(380, sameChromEvs.length * 120 + 100);
+                Plotly.newPlot(sashimiDiv, multiTraces, {{
+                    title: null,
+                    xaxis: {{
+                        title: `<b>Genomic Coordinate (${{primaryChrom}})</b>`,
+                        range: [globalMin - 250, globalMax + 250],
+                        showgrid: true, gridcolor: "#F1F5F9", tickformat: ",d"
+                    }},
+                    yaxis: {{
+                        automargin: true, showticklabels: true,
+                        tickvals: tickVals, ticktext: tickTexts,
+                        range: [-1.8, (sameChromEvs.length - 1) * 3.0 + 2.2],
+                        showgrid: false
+                    }},
+                    plot_bgcolor: "#FFFFFF", paper_bgcolor: "#FFFFFF",
+                    showlegend: false,
+                    margin: {{ l: 190, r: 40, t: 30, b: 45 }},
+                    height: multiHeight,
+                    shapes: multiShapes
+                }}, {{ responsive: true, displayModeBar: false }});
+                return;
+            }}
+
             let info = (evIdx >= 0 && events.length > evIdx ? events[evIdx] : (events.length > 0 ? events[0] : null)) || 
                        (sashimiGeneData && (sashimiGeneData[upper] || sashimiGeneData[geneSymbol])) || 
                        (rawGeneData && rawGeneData.find(g => (g.geneSymbol || '').toUpperCase() === upper));
@@ -1637,50 +1850,58 @@ def export_html_report(
                 const ex2a = info.ex2a || [nums[2], nums[3]];
                 const ex2b = info.ex2b || [nums[4], nums[5]];
                 const ex3 = info.ex3 || [nums[6], nums[7]];
+                const isMinus = (info.strand === '-') || String(info.coordinates || '').trim().endsWith(':-');
+                const incEx = isMinus ? ex2b : ex2a;
+                const excEx = isMinus ? ex2a : ex2b;
+                const incShort = isMinus ? "2B" : "2A";
+                const excShort = isMinus ? "2A" : "2B";
+                const incBoxLbl = isMinus ? "Exon 2B (5'-Proximal, - Strand)" : "Exon 2A (Isoform 1)";
+                const excBoxLbl = isMinus ? "Exon 2A (3'-Distal, - Strand)" : "Exon 2B (Isoform 2)";
+
                 x_min = Math.min(ex1[0], ex2a[0], ex2b[0], ex3[0]) - 250;
                 x_max = Math.max(ex1[1], ex2a[1], ex2b[1], ex3[1]) + 250;
-                tick_inc = "Isoform 1 (Exon 2A)";
-                tick_exc = "Isoform 2 (Exon 2B)";
+                tick_inc = isMinus ? "Inclusion (Exon 2B, - Strand)" : "Inclusion (Exon 2A)";
+                tick_exc = isMinus ? "Exclusion (Exon 2A, - Strand)" : "Exclusion (Exon 2B)";
 
                 traces.push({{ x: [ex1[0], ex3[1]], y: [2, 2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
                 traces.push({{ x: [ex1[0], ex3[1]], y: [-2, -2], mode: "lines", line: {{ color: "#94A3B8", width: 2, dash: "dash" }}, hoverinfo: "skip", showlegend: false }});
 
-                // Top Track: Exon 1 -> Exon 2A -> Exon 3
+                // Top Track: Inclusion Isoform (rMATS IJC / IncLevel)
                 addBox(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Exon 1");
-                addBox(ex2a[0], ex2a[1], 2, 0.8, color_alt, "Exon 2A (Isoform 1)");
+                addBox(incEx[0], incEx[1], 2, 0.8, color_alt, incBoxLbl);
                 addBox(ex3[0], ex3[1], 2, 0.8, color_constitutive, "Exon 3");
 
-                const mid_1a = (ex1[1] + ex2a[0]) / 2;
+                const mid_1_inc = (ex1[1] + incEx[0]) / 2;
                 traces.push({{
-                    x: [ex1[1], mid_1a, ex2a[0]], y: [2.4, 3.2, 2.4],
+                    x: [ex1[1], mid_1_inc, incEx[0]], y: [2.4, 3.2, 2.4],
                     mode: "lines+text", line: {{ color: color_inc_arc, width: 3 }},
-                    text: ["", `Exon 2A Reads: ${{inc_counts}}`, ""],
-                    textposition: "top center", name: "Junction 1 -> 2A"
+                    text: ["", `Exon ${{incShort}} Reads: ${{inc_counts}}`, ""],
+                    textposition: "top center", name: `Junction 1 -> ${{incShort}}`
                 }});
-                const mid_a3 = (ex2a[1] + ex3[0]) / 2;
+                const mid_inc_3 = (incEx[1] + ex3[0]) / 2;
                 traces.push({{
-                    x: [ex2a[1], mid_a3, ex3[0]], y: [2.4, 3.2, 2.4],
+                    x: [incEx[1], mid_inc_3, ex3[0]], y: [2.4, 3.2, 2.4],
                     mode: "lines", line: {{ color: color_inc_arc, width: 3 }},
-                    name: "Junction 2A -> 3"
+                    name: `Junction ${{incShort}} -> 3`
                 }});
 
-                // Bottom Track: Exon 1 -> Exon 2B -> Exon 3
+                // Bottom Track: Skipping Isoform (rMATS SJC)
                 addBox(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Exon 1");
-                addBox(ex2b[0], ex2b[1], -2, 0.8, color_mxe_b, "Exon 2B (Isoform 2)");
+                addBox(excEx[0], excEx[1], -2, 0.8, color_mxe_b, excBoxLbl);
                 addBox(ex3[0], ex3[1], -2, 0.8, color_constitutive, "Exon 3");
 
-                const mid_1b = (ex1[1] + ex2b[0]) / 2;
+                const mid_1_exc = (ex1[1] + excEx[0]) / 2;
                 traces.push({{
-                    x: [ex1[1], mid_1b, ex2b[0]], y: [-2.4, -3.4, -2.4],
+                    x: [ex1[1], mid_1_exc, excEx[0]], y: [-2.4, -3.4, -2.4],
                     mode: "lines+text", line: {{ color: color_exc_arc, width: 3 }},
-                    text: ["", `Exon 2B Reads: ${{exc_counts}}`, ""],
-                    textposition: "bottom center", name: "Junction 1 -> 2B"
+                    text: ["", `Exon ${{excShort}} Reads: ${{exc_counts}}`, ""],
+                    textposition: "bottom center", name: `Junction 1 -> ${{excShort}}`
                 }});
-                const mid_b3 = (ex2b[1] + ex3[0]) / 2;
+                const mid_exc_3 = (excEx[1] + ex3[0]) / 2;
                 traces.push({{
-                    x: [ex2b[1], mid_b3, ex3[0]], y: [-2.4, -3.4, -2.4],
+                    x: [excEx[1], mid_exc_3, ex3[0]], y: [-2.4, -3.4, -2.4],
                     mode: "lines", line: {{ color: color_exc_arc, width: 3 }},
-                    name: "Junction 2B -> 3"
+                    name: `Junction ${{excShort}} -> 3`
                 }});
 
             }} else if (eventType === "A5SS") {{
@@ -2558,8 +2779,10 @@ def export_html_report(
                 if (nActive === 0) return [];
 
                 const matched = [];
+                const bgPopM = (typeof enrichmentBgSize !== 'undefined' && enrichmentBgSize > 0) ? enrichmentBgSize : 20000;
                 records.forEach(r => {{
-                    const rawGenes = Array.from(new Set((r.genes || '').split(';').map(g => g.trim().toUpperCase()).filter(Boolean)));
+                    const poolStr = r.candidateGenes || r.genes || '';
+                    const rawGenes = Array.from(new Set(poolStr.split(';').map(g => g.trim().toUpperCase()).filter(Boolean)));
                     const matching = rawGenes.filter(g => activeSet.has(g));
                     if (matching.length > 0) {{
                         const pathK = parsePathwayDenominator(r, rawGenes.length);
@@ -2578,7 +2801,7 @@ def export_html_report(
                                 genes: matching.join('; ')
                             }});
                         }} else {{
-                            const pNum = hypergeomUpperTail(matching.length, 20000, pathK, nActive);
+                            const pNum = hypergeomUpperTail(matching.length, bgPopM, pathK, nActive);
                             const logP = Number((-Math.log10(Math.max(pNum, 1e-50))).toFixed(2));
                             matched.push({{
                                 term: r.term,
@@ -2833,8 +3056,8 @@ def export_html_report(
             sashimiEventSelect.addEventListener('change', (e) => {{
                 const curGene = sashimiGeneSelect ? sashimiGeneSelect.value : (ncbiSelect ? ncbiSelect.value : '');
                 const evIdx = parseInt(e.target.value, 10);
-                if (replicateEventSelect) replicateEventSelect.value = evIdx;
-                renderSashimiPlot(curGene, evIdx >= 0 ? evIdx : 0);
+                if (replicateEventSelect && evIdx >= 0) replicateEventSelect.value = evIdx;
+                renderSashimiPlot(curGene, evIdx);
                 renderReplicateProfile(curGene, evIdx >= 0 ? evIdx : 0);
             }});
         }}

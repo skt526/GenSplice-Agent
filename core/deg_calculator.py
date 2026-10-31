@@ -122,10 +122,11 @@ def run_deg_analysis(feature_counts_path: str, control_bams: list, treatment_bam
             }, inplace=True)
             res_df["padj"] = res_df["padj"].fillna(1.0)
             res_df["log2FoldChange"] = res_df["log2FoldChange"].fillna(0.0)
+            res_df["stat_engine"] = "PyDESeq2 (Negative Binomial Wald)"
 
             res_df.to_csv(output_csv_path, index=False)
             print(f"  ✔ PyDESeq2 DEG analysis completed ({len(res_df)} quantified genes) -> {output_csv_path}")
-            return
+            return "PyDESeq2 (Negative Binomial Wald)"
         except Exception as e:
             print(f"  Warning: PyDESeq2 calculation encountered exception ({e}). Using log2(CPM + 1) fallback...")
 
@@ -156,9 +157,11 @@ def run_deg_analysis(feature_counts_path: str, control_bams: list, treatment_bam
     n_treat = len(treatment_cols)
 
     if n_ctrl >= 2 and n_treat >= 2:
+        import warnings
         ctrl_log_cpm = np.log2(ctrl_cpm + 1.0)
         treat_log_cpm = np.log2(treat_cpm + 1.0)
-        with np.errstate(divide='ignore', invalid='ignore'):
+        with warnings.catch_warnings(), np.errstate(divide='ignore', invalid='ignore'):
+            warnings.simplefilter("ignore", RuntimeWarning)
             if paired_samples and n_ctrl == n_treat:
                 print(f"  Running paired t-test on log2(CPM + 1) normalized counts ({n_ctrl} pairs)...")
                 _, pvals_raw = stats.ttest_rel(treat_log_cpm, ctrl_log_cpm, axis=1)
@@ -192,15 +195,26 @@ def run_deg_analysis(feature_counts_path: str, control_bams: list, treatment_bam
         cummin = adj_p
         padj[sorted_indices[idx]] = adj_p
 
+    fallback_engine = (
+        "log2(CPM+1) Paired t-test (Fallback)"
+        if (n_ctrl >= 2 and n_treat >= 2 and paired_samples and n_ctrl == n_treat)
+        else (
+            "log2(CPM+1) Welch t-test (Fallback)"
+            if (n_ctrl >= 2 and n_treat >= 2)
+            else "CPM Poisson-Dispersion Z-test (N=1 Fallback)"
+        )
+    )
     df_result = pd.DataFrame({
         "gene_id": gene_ids,
         "baseMean": base_mean,
         "log2FoldChange": log2_fc,
         "pvalue": pvals,
-        "padj": padj
+        "padj": padj,
+        "stat_engine": fallback_engine
     })
     df_result["padj"] = df_result["padj"].fillna(1.0)
     df_result["log2FoldChange"] = df_result["log2FoldChange"].fillna(0.0)
 
     df_result.to_csv(output_csv_path, index=False)
     print(f"  ✔ Saved complete DEG results ({len(df_result)} quantified genes, {np.sum(df_result['padj'] <= 0.05)} significant at FDR <= 0.05) to {output_csv_path}")
+    return fallback_engine

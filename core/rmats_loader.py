@@ -17,30 +17,39 @@ EVENT_FILES = {
 
 def load_rmats_data(
     rmats_dir: str,
-    filter_noise: bool = DEFAULT_FILTER_NOISE,
+    filter_noise: bool = False,
     noise_delta_psi_cutoff: float = NOISE_DELTA_PSI_CUTOFF,
     noise_fdr_cutoff: float = NOISE_FDR_CUTOFF,
-    min_junction_reads: int = DEFAULT_MIN_JUNCTION_READS
+    min_junction_reads: int = DEFAULT_MIN_JUNCTION_READS,
+    count_type: str = "JC"
 ) -> pl.DataFrame:
     """
     Loads rMATS output files (5 event types: SE, RI, MXE, A5SS, A3SS) from rmats_dir using Polars.
-    Excludes unperturbed background noise splicing events (|dPSI| <= cutoff & FDR >= cutoff) when filter_noise=True.
-    Returns a unified Polars DataFrame containing all active splicing events.
+    Supports both 'JC' (junction-only) and 'JCEC' (junction + exon-body) rMATS output tables.
+    Preserves all coverage-qualified splicing events (IJC + SJC >= min_junction_reads) by default
+    so Total Splicing Events reflects the true quantified splicing universe.
     """
     if not os.path.exists(rmats_dir):
         raise FileNotFoundError(f"rMATS directory not found: {rmats_dir}")
 
     dfs = []
+    mode_tag = "JCEC" if str(count_type or "JC").strip().upper() == "JCEC" else "JC"
     
-    for event_type, filename in EVENT_FILES.items():
-        filepath = os.path.join(rmats_dir, filename)
+    for event_type, default_filename in EVENT_FILES.items():
+        preferred_filename = f"{event_type}.MATS.{mode_tag}.txt"
+        filepath = os.path.join(rmats_dir, preferred_filename)
         if not os.path.exists(filepath):
-            # Check for alternative naming if necessary
-            matches = glob.glob(os.path.join(rmats_dir, f"*{event_type}*JC*.txt"))
-            if matches:
-                filepath = matches[0]
+            fallback_path = os.path.join(rmats_dir, default_filename)
+            if os.path.exists(fallback_path):
+                filepath = fallback_path
             else:
-                continue
+                matches = glob.glob(os.path.join(rmats_dir, f"*{event_type}*{mode_tag}*.txt"))
+                if not matches:
+                    matches = glob.glob(os.path.join(rmats_dir, f"*{event_type}*JC*.txt"))
+                if matches:
+                    filepath = matches[0]
+                else:
+                    continue
 
         try:
             df = pl.read_csv(
@@ -120,20 +129,28 @@ def load_rmats_data(
                 pl.col("chr").cast(pl.Utf8).str.strip_chars('"\'').fill_null("chr1")
                 if "chr" in df.columns else pl.lit("chr1")
             )
+            strand_suffix = (
+                pl.when(pl.col("strand").cast(pl.Utf8).str.strip_chars('"\' ').is_in(["+", "-"]))
+                .then(pl.concat_str([pl.lit(":"), pl.col("strand").cast(pl.Utf8).str.strip_chars('"\' ')]))
+                .otherwise(pl.lit(""))
+                if "strand" in df.columns else pl.lit("")
+            )
             
             if event_type == "SE" and all(c in df.columns for c in ["upstreamES", "upstreamEE", "exonStart_0base", "exonEnd", "downstreamES", "downstreamEE"]):
                 coords_expr = pl.concat_str([
                     chr_col, pl.lit(":"),
                     pl.col("upstreamES").cast(pl.Utf8), pl.lit("-"), pl.col("upstreamEE").cast(pl.Utf8), pl.lit(":"),
                     pl.col("exonStart_0base").cast(pl.Utf8), pl.lit("-"), pl.col("exonEnd").cast(pl.Utf8), pl.lit(":"),
-                    pl.col("downstreamES").cast(pl.Utf8), pl.lit("-"), pl.col("downstreamEE").cast(pl.Utf8)
+                    pl.col("downstreamES").cast(pl.Utf8), pl.lit("-"), pl.col("downstreamEE").cast(pl.Utf8),
+                    strand_suffix
                 ])
             elif event_type == "RI" and all(c in df.columns for c in ["upstreamES", "upstreamEE", "riExonStart_0base", "riExonEnd", "downstreamES", "downstreamEE"]):
                 coords_expr = pl.concat_str([
                     chr_col, pl.lit(":"),
                     pl.col("upstreamES").cast(pl.Utf8), pl.lit("-"), pl.col("upstreamEE").cast(pl.Utf8), pl.lit(":"),
                     pl.col("riExonStart_0base").cast(pl.Utf8), pl.lit("-"), pl.col("riExonEnd").cast(pl.Utf8), pl.lit(":"),
-                    pl.col("downstreamES").cast(pl.Utf8), pl.lit("-"), pl.col("downstreamEE").cast(pl.Utf8)
+                    pl.col("downstreamES").cast(pl.Utf8), pl.lit("-"), pl.col("downstreamEE").cast(pl.Utf8),
+                    strand_suffix
                 ])
             elif event_type == "MXE" and all(c in df.columns for c in ["upstreamES", "upstreamEE", "1stExonStart_0base", "1stExonEnd", "2ndExonStart_0base", "2ndExonEnd", "downstreamES", "downstreamEE"]):
                 coords_expr = pl.concat_str([
@@ -141,14 +158,16 @@ def load_rmats_data(
                     pl.col("upstreamES").cast(pl.Utf8), pl.lit("-"), pl.col("upstreamEE").cast(pl.Utf8), pl.lit(":"),
                     pl.col("1stExonStart_0base").cast(pl.Utf8), pl.lit("-"), pl.col("1stExonEnd").cast(pl.Utf8), pl.lit(":"),
                     pl.col("2ndExonStart_0base").cast(pl.Utf8), pl.lit("-"), pl.col("2ndExonEnd").cast(pl.Utf8), pl.lit(":"),
-                    pl.col("downstreamES").cast(pl.Utf8), pl.lit("-"), pl.col("downstreamEE").cast(pl.Utf8)
+                    pl.col("downstreamES").cast(pl.Utf8), pl.lit("-"), pl.col("downstreamEE").cast(pl.Utf8),
+                    strand_suffix
                 ])
             elif event_type in ["A5SS", "A3SS"] and all(c in df.columns for c in ["longExonStart_0base", "longExonEnd", "shortES", "shortEE", "flankingES", "flankingEE"]):
                 coords_expr = pl.concat_str([
                     chr_col, pl.lit(":"),
                     pl.col("flankingES").cast(pl.Utf8), pl.lit("-"), pl.col("flankingEE").cast(pl.Utf8), pl.lit(":"),
                     pl.col("longExonStart_0base").cast(pl.Utf8), pl.lit("-"), pl.col("longExonEnd").cast(pl.Utf8), pl.lit(":"),
-                    pl.col("shortES").cast(pl.Utf8), pl.lit("-"), pl.col("shortEE").cast(pl.Utf8)
+                    pl.col("shortES").cast(pl.Utf8), pl.lit("-"), pl.col("shortEE").cast(pl.Utf8),
+                    strand_suffix
                 ])
             else:
                 coord_cols = [c for c in df.columns if any(k in c.lower() for k in ["exon", "ri", "start", "end"])]
@@ -258,15 +277,23 @@ def load_rmats_data(
 def select_primary_splicing_events(df_rmats: pl.DataFrame) -> pl.DataFrame:
     """
     Selects the primary (most significant) splicing event for each gene:
-    Ranked by highest |delta_psi| and lowest as_fdr.
+    Ranked by lowest as_fdr and highest |delta_psi|.
+    Uses valid geneSymbol when annotated, falling back to gene_id so distinct unannotated loci ('NA') never collapse.
     """
     if df_rmats.height == 0:
         return df_rmats
 
-    df_ranked = df_rmats.with_columns(
-        pl.col("delta_psi").abs().alias("abs_delta_psi")
-    ).sort(["geneSymbol", "as_fdr", "abs_delta_psi"], descending=[False, False, True])
+    sym_clean = pl.col("geneSymbol").cast(pl.Utf8).str.strip_chars('"\' ')
+    safe_key = (
+        pl.when(sym_clean.is_null() | sym_clean.is_in(["", "NA", "N/A", "nan", "None"]))
+        .then(pl.col("gene_id").cast(pl.Utf8))
+        .otherwise(sym_clean)
+    )
 
-    # Group by geneSymbol and pick the top event
-    primary_df = df_ranked.unique(subset=["geneSymbol"], keep="first", maintain_order=True)
-    return primary_df.drop("abs_delta_psi")
+    df_ranked = df_rmats.with_columns([
+        pl.col("delta_psi").abs().alias("abs_delta_psi"),
+        safe_key.alias("_gene_dedup_key")
+    ]).sort(["_gene_dedup_key", "as_fdr", "abs_delta_psi"], descending=[False, False, True])
+
+    primary_df = df_ranked.unique(subset=["_gene_dedup_key"], keep="first", maintain_order=True)
+    return primary_df.drop(["abs_delta_psi", "_gene_dedup_key"])

@@ -10,8 +10,8 @@ DEFAULT_DEG_FDR_CUTOFF = 0.05
 DEFAULT_AS_FDR_CUTOFF = 0.05
 DEFAULT_MIN_JUNCTION_READS = 10  # Minimum total junction reads across replicates to filter low-coverage false positives
 
-# Background Noise Exclusion Cutoffs (Excludes unperturbed genes/events with zero biological change)
-DEFAULT_FILTER_NOISE = True
+# Background Noise Exclusion Cutoffs (Disabled by default to preserve full quantified gene/splicing universe)
+DEFAULT_FILTER_NOISE = False
 NOISE_DELTA_PSI_CUTOFF = 0.05  # |dPSI| <= 0.05 represents unperturbed / subtle technical noise
 NOISE_LOG2FC_CUTOFF = 0.01     # |log2FC| <= 0.01 represents unperturbed / zero expression shift
 NOISE_FDR_CUTOFF = 0.90        # FDR >= 0.90 indicates non-significant / zero-confidence background noise

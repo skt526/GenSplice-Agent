@@ -267,11 +267,13 @@ def _cds_overlap_1based(seg_1b: tuple[int, int], cds_list: list) -> int:
 def _build_competing_exon_models(
     ref_exons: list[tuple[int, int]],
     event_type: str,
-    coord_info: dict
+    coord_info: dict,
+    strand: str = "+"
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]], tuple[int, int]]:
     """
     Constructs 1-based inclusive genomic exon lists for (inclusion_exons, exclusion_exons, primary_alt_seg_1b)
-    from canonical transcript exons and authentic rMATS event coordinates.
+    from reference transcript exons and authentic rMATS event coordinates.
+    Respects rMATS minus-strand MXE convention (Inclusion = 2ndExon, Skipping = 1stExon).
     """
     base = _merge_intervals(ref_exons)
     if not coord_info.get("valid"):
@@ -292,9 +294,13 @@ def _build_competing_exon_models(
     if event_type == "MXE":
         ex2a_1b = _rmats_to_1based(coord_info["ex2a"])
         ex2b_1b = _rmats_to_1based(coord_info["ex2b"])
-        inc_exons = _merge_intervals(_subtract_interval(base, ex2b_1b[0], ex2b_1b[1]) + [ex2a_1b])
-        exc_exons = _merge_intervals(_subtract_interval(base, ex2a_1b[0], ex2a_1b[1]) + [ex2b_1b])
-        return inc_exons, exc_exons, ex2a_1b
+        if strand == "-":
+            inc_target, exc_target = ex2b_1b, ex2a_1b
+        else:
+            inc_target, exc_target = ex2a_1b, ex2b_1b
+        inc_exons = _merge_intervals(_subtract_interval(base, exc_target[0], exc_target[1]) + [inc_target])
+        exc_exons = _merge_intervals(_subtract_interval(base, inc_target[0], inc_target[1]) + [exc_target])
+        return inc_exons, exc_exons, inc_target
 
     if event_type in ("A5SS", "A3SS"):
         ext_1b = _rmats_to_1based(coord_info["ex_ext"])
@@ -303,6 +309,38 @@ def _build_competing_exon_models(
         return inc_exons, exc_exons, ext_1b
 
     return base, base, (0, 0)
+
+
+def _count_flanking_junction_matches(exons_1b: list[tuple[int, int]], event_type: str, coord_info: dict) -> int:
+    """
+    Counts how many of the rMATS event's flanking splice boundaries match exon boundaries in a GTF transcript.
+    Returns an integer in {0, 1, 2} so coding transcripts sharing the exact flanking splice junctions
+    are prioritized over incompatible isoform backbones (e.g. alternative promoters/terminators).
+    """
+    if not coord_info.get("valid") or not exons_1b:
+        return 0
+    exon_starts = {s for s, _ in exons_1b}
+    exon_ends = {e for _, e in exons_1b}
+
+    if event_type in ("SE", "RI", "MXE"):
+        ex1_1b = _rmats_to_1based(coord_info["ex1"])
+        ex3_1b = _rmats_to_1based(coord_info["ex3"])
+        m1 = 1 if ex1_1b[1] in exon_ends else 0
+        m2 = 1 if ex3_1b[0] in exon_starts else 0
+        return m1 + m2
+
+    if event_type in ("A5SS", "A3SS"):
+        flank_1b = _rmats_to_1based(coord_info["ex_flank"])
+        core_1b = _rmats_to_1based(coord_info["ex_core"])
+        if flank_1b[0] > core_1b[1]:
+            m1 = 1 if flank_1b[0] in exon_starts else 0
+            m2 = 1 if core_1b[0] in exon_starts else 0
+        else:
+            m1 = 1 if flank_1b[1] in exon_ends else 0
+            m2 = 1 if core_1b[1] in exon_ends else 0
+        return m1 + m2
+
+    return 0
 
 
 def _genomic_to_mrna_idx(exons_5to3: list[tuple[int, int]], strand: str, g_pos: int) -> int | None:
@@ -439,7 +477,9 @@ def annotate_isoform_events(
         inc_counts = int(row.get("inc_counts", 0) if row.get("inc_counts") is not None else 0)
         exc_counts = int(row.get("exc_counts", 0) if row.get("exc_counts") is not None else 0)
 
-        coord_info = resolve_gene_exon_coords(gene, event_type, coords)
+        raw_strand = row.get("strand")
+        row_strand = str(raw_strand).strip() if raw_strand is not None and str(raw_strand).strip() in ("+", "-") else None
+        coord_info = resolve_gene_exon_coords(gene, event_type, coords, strand=row_strand)
         gid_lookup = gene_id.split(".")[0].upper()
         g_model = gtf_annotations.get(gene) or gtf_annotations.get(gid_lookup)
 
@@ -451,13 +491,15 @@ def annotate_isoform_events(
 
             def _score_tx(t_item):
                 _, tdata = t_item
-                is_canon = 1 if tdata.get("is_canonical") else 0
                 tot_cds = sum((c[1] - c[0] + 1) for c in tdata.get("cds", []))
-                return (is_canon, tot_cds)
+                has_cds = 1 if tot_cds > 0 else 0
+                flank_matches = _count_flanking_junction_matches(tdata.get("exons", []), event_type, coord_info)
+                is_canon = 1 if tdata.get("is_canonical") else 0
+                return (has_cds, flank_matches, is_canon, tot_cds)
 
             best_tid, tx_data = max(transcripts.items(), key=_score_tx)
             tx_id = best_tid
-            strand = tx_data.get("strand", "+")
+            strand = row_strand or tx_data.get("strand") or coord_info.get("strand") or "+"
             chrom = tx_data.get("chrom") or coord_info.get("chrom", "chr1")
 
             cds_list = tx_data.get("cds", [])
@@ -465,11 +507,11 @@ def annotate_isoform_events(
             cds_5to3 = sorted(cds_list, key=lambda x: x[0], reverse=(strand == "-"))
             tot_cds_nt = sum((c[1] - c[0] + 1) for c in cds_5to3)
 
-            inc_exons, exc_exons, alt_seg_1b = _build_competing_exon_models(exons_list, event_type, coord_info)
+            inc_exons, exc_exons, alt_seg_1b = _build_competing_exon_models(exons_list, event_type, coord_info, strand=strand)
             favored_exons = inc_exons if dpsi >= 0 else exc_exons
             opposite_exons = exc_exons if dpsi >= 0 else inc_exons
 
-            # Check whether the event touches or spans the coding region (including retained introns inside CDS span)
+            # Check whether the event touches or spans the coding region (including retained introns & novel exons inside CDS span)
             cds_overlap_bp = _cds_overlap_1based(alt_seg_1b, cds_list)
             if event_type == "MXE" and coord_info.get("valid"):
                 ov_2a = _cds_overlap_1based(_rmats_to_1based(coord_info["ex2a"]), cds_list)
@@ -477,10 +519,18 @@ def annotate_isoform_events(
                 cds_overlap_bp = max(ov_2a, ov_2b)
 
             in_cds_span = False
-            if cds_list and alt_seg_1b[0] > 0:
+            cds_min_g, cds_max_g = 0, 0
+            if cds_list:
                 cds_min_g = min(c[0] for c in cds_list)
                 cds_max_g = max(c[1] for c in cds_list)
-                if alt_seg_1b[1] >= cds_min_g and alt_seg_1b[0] <= cds_max_g:
+                if event_type == "MXE" and coord_info.get("valid"):
+                    ex2a_1b = _rmats_to_1based(coord_info["ex2a"])
+                    ex2b_1b = _rmats_to_1based(coord_info["ex2b"])
+                    if (ex2a_1b[0] > 0 and ex2a_1b[1] >= cds_min_g and ex2a_1b[0] <= cds_max_g) or (
+                        ex2b_1b[0] > 0 and ex2b_1b[1] >= cds_min_g and ex2b_1b[0] <= cds_max_g
+                    ):
+                        in_cds_span = True
+                elif alt_seg_1b[0] > 0 and alt_seg_1b[1] >= cds_min_g and alt_seg_1b[0] <= cds_max_g:
                     in_cds_span = True
 
             # -------------------------------------------------------------
@@ -615,17 +665,36 @@ def annotate_isoform_events(
             # 2. GTF CDS Coordinate Model (when reference FASTA is absent)
             # -------------------------------------------------------------
             if not translated_ok:
-                if cds_overlap_bp > 0 or (event_type == "RI" and in_cds_span):
+                if cds_overlap_bp > 0 or in_cds_span:
                     domain = f"Coding Exon Segment ({gene})"
                     if event_type == "MXE" and coord_info.get("valid"):
-                        ov_2a = _cds_overlap_1based(_rmats_to_1based(coord_info["ex2a"]), cds_list)
-                        ov_2b = _cds_overlap_1based(_rmats_to_1based(coord_info["ex2b"]), cds_list)
-                        eff_delta_nt = (ov_2a - ov_2b) if dpsi >= 0 else (ov_2b - ov_2a)
+                        ex2a_1b = _rmats_to_1based(coord_info["ex2a"])
+                        ex2b_1b = _rmats_to_1based(coord_info["ex2b"])
+                        inc_seg = ex2b_1b if strand == "-" else ex2a_1b
+                        exc_seg = ex2a_1b if strand == "-" else ex2b_1b
+
+                        def _eff_seg_len(seg_1b):
+                            ov = _cds_overlap_1based(seg_1b, cds_list)
+                            if ov > 0:
+                                return ov
+                            if seg_1b[0] > 0 and cds_list and seg_1b[0] >= cds_min_g and seg_1b[1] <= cds_max_g:
+                                return seg_1b[1] - seg_1b[0] + 1
+                            return 0
+
+                        ov_inc = _eff_seg_len(inc_seg)
+                        ov_exc = _eff_seg_len(exc_seg)
+                        eff_delta_nt = (ov_inc - ov_exc) if dpsi >= 0 else (ov_exc - ov_inc)
+                        fav_event_seg = inc_seg if dpsi >= 0 else exc_seg
                     elif event_type == "RI" and in_cds_span and alt_seg_1b[0] > 0:
                         eff_delta_nt = alt_seg_1b[1] - alt_seg_1b[0] + 1
+                        fav_event_seg = alt_seg_1b
                     else:
                         sign = 1 if dpsi >= 0 else -1
-                        eff_delta_nt = sign * cds_overlap_bp
+                        seg_coding_bp = cds_overlap_bp if cds_overlap_bp > 0 else (
+                            (alt_seg_1b[1] - alt_seg_1b[0] + 1) if (in_cds_span and alt_seg_1b[0] > 0) else 0
+                        )
+                        eff_delta_nt = sign * seg_coding_bp
+                        fav_event_seg = alt_seg_1b
 
                     if abs(eff_delta_nt) % 3 == 0 and event_type != "RI":
                         delta_aa = eff_delta_nt // 3
@@ -642,7 +711,7 @@ def annotate_isoform_events(
                             if shift_nt != 0
                             else f"Retained Coding Intron ({abs(eff_delta_nt)} nt; putative in-intron PTC)"
                         )
-                        dist_ejc = _exonic_dist_to_last_junc_gtf(favored_exons, strand, alt_seg_1b)
+                        dist_ejc = _exonic_dist_to_last_junc_gtf(favored_exons, strand, fav_event_seg)
                         if dist_ejc is not None:
                             if dist_ejc > 50:
                                 nmd = "NMD Sensitive (>50 nt rule)"

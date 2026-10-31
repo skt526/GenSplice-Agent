@@ -158,7 +158,10 @@ echo -e "  - Pipeline Threads           : ${GREEN}${OPTIMAL_THREADS}${NC} thread
 echo -e "  - Dynamic STAR BAM Sort RAM  : ${GREEN}${STAR_RAM_GB} GB${NC} (${STAR_RAM_BYTES} bytes)"
 echo -e "----------------------------------------------------"
 
-# 6. Auto-generate / Update config.yaml
+# 6. Auto-generate config.yaml (preserving existing user customizations unless --force is passed)
+if [ -f "config.yaml" ] && [ "$FORCE_INSTALL" = false ]; then
+    echo -e "✔ Existing 'config.yaml' detected — preserving user settings (pass './install --force' to regenerate)."
+else
 cat <<EOF > config.yaml
 # GenSplice-Agent Auto-generated Configuration
 system:
@@ -182,13 +185,19 @@ splicing:
   delta_psi_cutoff: 0.10
   fdr_cutoff: 0.05
   noise_delta_psi_cutoff: 0.05
+  novel_splice_sites: true
+  count_type: "JC"
 
 inputs:
   base_dir: "./inputs"
   control_dir: "./inputs/control"
   treatment_dir: "./inputs/treatment"
+  read_type: "auto"
   lib_type: "fr-unstranded"
   paired_samples: false
+
+report:
+  ncbi_email: "skt526@gmail.com"
 
 outputs:
   clean_fq: "./outputs/01_clean_fq"
@@ -196,8 +205,8 @@ outputs:
   deg: "./outputs/03_deg"
   rmats: "./outputs/04_rmats"
 EOF
-
-echo -e "✔ Updated 'config.yaml' with assigned_threads=${OPTIMAL_THREADS} and STAR RAM=${STAR_RAM_GB}GB."
+    echo -e "✔ Generated 'config.yaml' with assigned_threads=${OPTIMAL_THREADS} and STAR RAM=${STAR_RAM_GB}GB."
+fi
 
 # 7. Create directory structure
 mkdir -p inputs/control inputs/treatment outputs

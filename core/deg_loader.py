@@ -66,15 +66,16 @@ def parse_gtf_gene_map(gtf_path: str = None) -> dict:
 def load_deg_data(
     filepath: str,
     gtf_path: str = None,
-    filter_noise: bool = DEFAULT_FILTER_NOISE,
+    filter_noise: bool = False,
     noise_log2fc_cutoff: float = NOISE_LOG2FC_CUTOFF,
     noise_fdr_cutoff: float = NOISE_FDR_CUTOFF
 ) -> pl.DataFrame:
     """
     Loads and standardizes DEG (DESeq2/edgeR) CSV/TSV output files using Polars.
-    Excludes unperturbed background noise genes (|log2FC| <= cutoff & FDR >= cutoff) when filter_noise=True.
+    Preserves all quantified genes by default (filter_noise=False) so splicing-only genes retain
+    exact empirical near-zero log2FC and FDR values during downstream integration.
     Returns a standardized Polars DataFrame containing:
-    ['gene_id', 'geneSymbol', 'log2FoldChange', 'deg_pvalue', 'deg_fdr']
+    ['gene_id', 'geneSymbol', 'log2FoldChange', 'deg_pvalue', 'deg_fdr'] (plus 'stat_engine' if recorded).
     """
     if not os.path.exists(filepath):
         raise FileNotFoundError(f"DEG file not found: {filepath}")
@@ -154,7 +155,12 @@ def load_deg_data(
     if "deg_pvalue" not in df.columns:
         df = df.with_columns(pl.col("deg_fdr").alias("deg_pvalue"))
 
-    res = df.select(["gene_id", "geneSymbol", "log2FoldChange", "deg_pvalue", "deg_fdr"])
+    out_cols = ["gene_id", "geneSymbol", "log2FoldChange", "deg_pvalue", "deg_fdr"]
+    if "stat_engine" in df.columns:
+        df = df.with_columns(pl.col("stat_engine").cast(pl.Utf8))
+        out_cols.append("stat_engine")
+
+    res = df.select(out_cols)
 
     if filter_noise:
         # Exclude unperturbed noise genes with zero expression shift and non-significant FDR

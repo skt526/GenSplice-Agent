@@ -1,4 +1,4 @@
-# GenSplice-Agent Auto-generated Configuration
+# GenSplice-Agent Configuration
 system:
   total_ram_gb: 16
   star_bam_sort_ram_gb: 12
@@ -16,13 +16,19 @@ splicing:
   delta_psi_cutoff: 0.10
   fdr_cutoff: 0.05
   noise_delta_psi_cutoff: 0.05
+  novel_splice_sites: true
+  count_type: "JC"
 
 inputs:
   base_dir: "./inputs"
   control_dir: "./inputs/control"
   treatment_dir: "./inputs/treatment"
+  read_type: "auto"
   lib_type: "fr-unstranded"
   paired_samples: false
+
+report:
+  ncbi_email: "skt526@gmail.com"
 
 outputs:
   clean_fq: "./outputs/01_clean_fq"

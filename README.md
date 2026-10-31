@@ -61,6 +61,10 @@ Run the main pipeline wrapper:
 ```
 *(Alternatively, execute directly via Python: `python run_pipeline.py`)*
 
+Useful execution flags:
+- `./GenSplice --dry-run`: Validate FASTQ pairing, reference paths, and tool installation without executing alignment or archiving existing outputs.
+- `./GenSplice --report-only`: Regenerate `outputs/gensplice_report.html`, `outputs/manuscript_metrics_summary.json`, and `outputs/pipeline_provenance.json` directly from existing `03_deg/` and `04_rmats/` tables without re-running alignment or splicing quantification.
+
 Once complete, open `outputs/gensplice_report.html` in any modern web browser.
 
 ---
@@ -120,9 +124,11 @@ GenSplice-Agent/
     ├── 02_aligned_bam/     # STAR coordinate-sorted BAM files
     ├── 03_deg/             # featureCounts matrix & full deg_result.csv
     ├── 04_rmats/           # rMATS JC/JCEC output files for all 5 event types
-    ├── pipeline_checkpoint.json # Granular stage execution checkpoints
-    ├── pipeline_status.log # Timestamped operational logs
-    └── gensplice_report.html # Standalone interactive report dashboard
+    ├── pipeline_checkpoint.json       # Granular stage execution checkpoints
+    ├── pipeline_provenance.json       # Tool versions, statistical engine & parameter provenance
+    ├── manuscript_metrics_summary.json # Reproducible summary counts (significant AS, non-DEG AS, NMD)
+    ├── pipeline_status.log            # Timestamped operational logs
+    └── gensplice_report.html          # Standalone interactive report dashboard
 ```
 
 ---
@@ -131,13 +137,14 @@ GenSplice-Agent/
 
 Place your sequencing files into `inputs/control` and `inputs/treatment`. Supported naming patterns:
 
-### 1. Paired-End Reads (Auto-Paired)
+### 1. Paired-End Reads & Multi-Lane Splits (Auto-Paired & Merged)
 - Illumina standard: `*_R1_001.fastq.gz` / `*_R2_001.fastq.gz`
+- Multi-lane Illumina splits: `*_L001_R1_001.fastq.gz` + `*_L002_R1_001.fastq.gz` (automatically concatenated per biological replicate prior to QC/alignment)
 - Shorthand standard: `*_R1.fastq.gz` / `*_R2.fastq.gz`
 - SRA / EBI standard: `*_1.fq.gz` / `*_2.fq.gz` or `*_1.fastq.gz` / `*_2.fastq.gz`
 
 ### 2. Single-End Reads
-- Any single file (e.g. `sampleA.fastq.gz` or `SRR12345.fq.gz`) is automatically identified as single-end. The pipeline sets STAR and rMATS parameters (`-t single`) accordingly.
+- Single-end biological replicates (e.g. `ctrl_rep_1.fq.gz`, `ctrl_rep_2.fq.gz`, `ctrl_rep_3.fq.gz` or `SRR12345.fq.gz`) are automatically distinguished from paired-end mate pairs (`_1`/`_2`), or can be explicitly enforced via `inputs.read_type: "single"` in `config.yaml`. The pipeline configures `fastp`, `STAR`, `featureCounts`, and `rMATS` (`-t single`) accordingly.
 
 ### 3. File Integrity Verification
 Before executing QC or alignment, the orchestrator validates gzip compression integrity (`gzip -t`) to catch incomplete downloads or truncated files early.
@@ -165,12 +172,19 @@ splicing:
   min_junction_reads: 10            # Minimum total junction reads across replicates
   delta_psi_cutoff: 0.10            # Default |ΔPSI| effect size threshold
   fdr_cutoff: 0.05                  # Default rMATS FDR significance threshold
+  novel_splice_sites: true          # Pass --novelSS to rMATS-turbo to leverage STAR 2-pass novel junctions
+  count_type: "JC"                  # "JC" (junction counts only) or "JCEC" (junction + exon counts)
 
 inputs:
   base_dir: "./inputs"
   control_dir: "./inputs/control"
   treatment_dir: "./inputs/treatment"
   lib_type: "fr-unstranded"         # "fr-unstranded", "fr-firststrand", or "fr-secondstrand"
+  read_type: "auto"                 # "auto", "paired", or "single"
+  paired_samples: false             # Set true only for matched-donor / paired experimental designs
+
+report:
+  ncbi_email: "your_email@institution.edu" # Contact email sent with live NCBI E-utilities queries
 ```
 
 ---
@@ -216,5 +230,5 @@ GenSplice-Agent is released under the **MIT License**.
 
 If you use GenSplice-Agent in your research, please cite:
 - **STAR**: Dobin et al., *Bioinformatics* (2013). doi:10.1093/bioinformatics/bts635
-- **rMATS**: Shen et al., *PNAS* (2014). doi:10.1073/pnas.1413973111
+- **rMATS**: Shen et al., *PNAS* (2014). doi:10.1073/pnas.1419161111
 - **fastp**: Chen et al., *Bioinformatics* (2018). doi:10.1093/bioinformatics/bty560

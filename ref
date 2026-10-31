@@ -113,7 +113,7 @@ TARGET_DIR="./${ORGANISM_NAME}-ref"
 
 echo -e "\n${BOLD}[1/4] Target Reference Folder:${RESET} ${GREEN}${TARGET_DIR}${RESET}"
 echo -e "${DIM}Species: ${SPECIES_DESC}${RESET}"
-echo -e "${YELLOW}${BOLD}⚠ Notice: Downloading reference genome FASTA/GTF (up to 5GB+) and building STAR index may take 15 to 30+ minutes depending on your internet connection and hardware environment.${RESET}"
+echo -e "${YELLOW}${BOLD}⚠ Notice: Downloading reference genome FASTA/GTF (up to 5GB+) may take 10 to 20 minutes depending on your internet connection. STAR genome indexing will run automatically with empirical read-length --sjdbOverhang during './GenSplice'.${RESET}"
 
 # Step 1: Create target directory
 mkdir -p "$TARGET_DIR"
@@ -172,10 +172,10 @@ cat <<EOF > "${TARGET_DIR}/metadata.json"
 }
 EOF
 
-# Auto-update config.yaml reference section
+# Auto-update config.yaml reference section using detected environment Python
 if [ -f "config.yaml" ]; then
     echo -e "\n${BOLD}[Auto-Config] Updating 'config.yaml' reference configuration...${RESET}"
-    python3 -c "
+    "$PYTHON_BIN" -c "
 import yaml
 try:
     with open('config.yaml', 'r') as f:
@@ -188,7 +188,7 @@ try:
     cfg['reference']['gtf'] = '${TARGET_DIR}/${GTF_UNCOMPRESSED}'
     cfg['reference']['star_index'] = '${TARGET_DIR}/star_index'
     with open('config.yaml', 'w') as f:
-        yaml.dump(cfg, f, default_flow_style=False)
+        yaml.dump(cfg, f, default_flow_style=False, sort_keys=False)
     print('  ✔ Automatically updated config.yaml to target reference: ${ORGANISM_NAME}')
 except Exception as e:
     print('  ⚠ Notice: Could not update config.yaml:', e)

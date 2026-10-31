@@ -1,17 +1,20 @@
 import re
 import plotly.graph_objects as go
 
-def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str):
+def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str, strand: str = None):
     """
     Parses authentic genomic exon-intron coordinates for alternative splicing events.
     Strictly validates coordinates for SE, RI, MXE, A5SS, and A3SS without fabrication.
+    Extracts strand ('+' or '-') from explicit argument or trailing ':+' / ':-' suffix.
     """
     event = (event_type or "SE").upper()
     chrom = "chr1"
+    resolved_strand = str(strand).strip() if strand and str(strand).strip() in ("+", "-") else None
     
     if not coordinates or coordinates == "N/A":
         return {
             "chrom": chrom,
+            "strand": resolved_strand or "+",
             "event_type": event,
             "nums": [],
             "ex1": (0, 0),
@@ -23,6 +26,13 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         
     raw_coord = str(coordinates).strip()
     parts = [p.strip() for p in raw_coord.split(":") if p.strip()]
+    if parts and parts[-1] in ("+", "-"):
+        if not resolved_strand:
+            resolved_strand = parts[-1]
+        parts = parts[:-1]
+
+    strand_final = resolved_strand or "+"
+
     if parts and not re.match(r'^\d+(?:\s*-\s*\d+)+$', parts[0]):
         raw_chrom = parts[0]
         if re.match(r'^(?:[0-9]+|[XYM]|MT)$', raw_chrom, re.IGNORECASE):
@@ -41,6 +51,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         if len(nums) < 8:
             return {
                 "chrom": chrom,
+                "strand": strand_final,
                 "event_type": event,
                 "nums": nums,
                 "ex1": (0, 0), "ex2": (0, 0), "ex3": (0, 0),
@@ -54,6 +65,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         if not (ex1[0] < ex1[1] and ex2a[0] < ex2a[1] and ex2b[0] < ex2b[1] and ex3[0] < ex3[1]):
             return {
                 "chrom": chrom,
+                "strand": strand_final,
                 "event_type": event,
                 "nums": nums,
                 "ex1": ex1, "ex2": ex2a, "ex3": ex3,
@@ -62,13 +74,14 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
             }
         return {
             "chrom": chrom,
+            "strand": strand_final,
             "event_type": event,
             "nums": nums,
             "ex1": ex1,
             "ex2a": ex2a,
             "ex2b": ex2b,
             "ex3": ex3,
-            "ex2": ex2a,
+            "ex2": ex2b if strand_final == "-" else ex2a,
             "valid": True
         }
 
@@ -76,6 +89,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         if len(nums) < 6:
             return {
                 "chrom": chrom,
+                "strand": strand_final,
                 "event_type": event,
                 "nums": nums,
                 "ex1": (0, 0), "ex2": (0, 0), "ex3": (0, 0),
@@ -90,6 +104,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         if long_len <= short_len or not (ex_flank[0] < ex_flank[1] and ex_long[0] < ex_long[1] and ex_short[0] < ex_short[1]):
             return {
                 "chrom": chrom,
+                "strand": strand_final,
                 "event_type": event,
                 "nums": nums,
                 "ex1": ex_flank, "ex2": ex_long, "ex3": ex_short,
@@ -110,6 +125,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
             
         return {
             "chrom": chrom,
+            "strand": strand_final,
             "event_type": event,
             "nums": nums,
             "ex_flank": ex_flank,
@@ -127,6 +143,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         if len(nums) < 6:
             return {
                 "chrom": chrom,
+                "strand": strand_final,
                 "event_type": event,
                 "nums": nums,
                 "ex1": (0, 0), "ex2": (0, 0), "ex3": (0, 0),
@@ -139,6 +156,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         if not (ex1[0] < ex1[1] and ex3[0] < ex3[1]):
             return {
                 "chrom": chrom,
+                "strand": strand_final,
                 "event_type": event,
                 "nums": nums,
                 "ex1": ex1, "ex2": ex2, "ex3": ex3,
@@ -149,6 +167,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         intron_e = max(ex1[1], ex3[0])
         return {
             "chrom": chrom,
+            "strand": strand_final,
             "event_type": event,
             "nums": nums,
             "ex1": ex1,
@@ -162,6 +181,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         if len(nums) < 6:
             return {
                 "chrom": chrom,
+                "strand": strand_final,
                 "event_type": event,
                 "nums": nums,
                 "ex1": (0, 0), "ex2": (0, 0), "ex3": (0, 0),
@@ -174,6 +194,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
         if not (ex1[0] < ex1[1] and ex2[0] < ex2[1] and ex3[0] < ex3[1]):
             return {
                 "chrom": chrom,
+                "strand": strand_final,
                 "event_type": event,
                 "nums": nums,
                 "ex1": ex1, "ex2": ex2, "ex3": ex3,
@@ -182,6 +203,7 @@ def resolve_gene_exon_coords(gene_symbol: str, event_type: str, coordinates: str
             }
         return {
             "chrom": chrom,
+            "strand": strand_final,
             "event_type": event,
             "nums": nums,
             "ex1": ex1,
@@ -197,16 +219,18 @@ def plot_exon_structure(
     coordinates: str = "N/A",
     inc_counts: int = 0,
     exc_counts: int = 0,
-    delta_psi: float = 0.0
+    delta_psi: float = 0.0,
+    strand: str = None
 ) -> go.Figure:
     """
     Renders an interactive 2D Sashimi-style genomic structure plot for alternative splicing events.
     Displays event-specific isoform structures for SE, RI, MXE, A5SS, and A3SS.
     Strictly uses authentic coordinates and real junction counts without fabrication.
+    Respects minus-strand ('-') rMATS MXE definition (Inclusion = 2ndExon, Skipping = 1stExon).
     """
     fig = go.Figure()
     event = (event_type or "SE").upper()
-    coord_data = resolve_gene_exon_coords(gene_symbol, event, coordinates)
+    coord_data = resolve_gene_exon_coords(gene_symbol, event, coordinates, strand=strand)
     
     if not coord_data.get("valid", False):
         reason = coord_data.get("reason", "Genomic exon coordinates incomplete or unavailable")
@@ -302,6 +326,16 @@ def plot_exon_structure(
         ex2a = coord_data["ex2a"]
         ex2b = coord_data["ex2b"]
         ex3 = coord_data["ex3"]
+        is_minus = coord_data.get("strand") == "-"
+        # Per rMATS MXE specification: on '+' strand Inclusion = 1stExon (ex2a), Skipping = 2ndExon (ex2b);
+        # on '-' strand Inclusion = 2ndExon (ex2b, 5'-proximal), Skipping = 1stExon (ex2a, 3'-distal).
+        inc_exon = ex2b if is_minus else ex2a
+        exc_exon = ex2a if is_minus else ex2b
+        inc_lbl = "Exon 2B (5'-Proximal, - Strand)" if is_minus else "Exon 2A (Isoform 1)"
+        exc_lbl = "Exon 2A (3'-Distal, - Strand)" if is_minus else "Exon 2B (Isoform 2)"
+        inc_short = "2B" if is_minus else "2A"
+        exc_short = "2A" if is_minus else "2B"
+
         x_min = min(ex1[0], ex2a[0], ex2b[0], ex3[0]) - 250
         x_max = max(ex1[1], ex2a[1], ex2b[1], ex3[1]) + 250
 
@@ -309,40 +343,40 @@ def plot_exon_structure(
         fig.add_trace(go.Scatter(x=[ex1[0], ex3[1]], y=[2, 2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron Track 1"))
         fig.add_trace(go.Scatter(x=[ex1[0], ex3[1]], y=[-2, -2], mode="lines", line=dict(color="#94A3B8", width=2, dash="dash"), hoverinfo="skip", name="Intron Track 2"))
 
-        # Top Track: Includes Exon 2A (Exon 2B skipped)
+        # Top Track: Inclusion Isoform (rMATS IJC / IncLevel)
         add_exon_box(ex1[0], ex1[1], 2, 0.8, color_constitutive, "Exon 1")
-        add_exon_box(ex2a[0], ex2a[1], 2, 0.8, color_alt, "Exon 2A (Isoform 1)")
+        add_exon_box(inc_exon[0], inc_exon[1], 2, 0.8, color_alt, inc_lbl)
         add_exon_box(ex3[0], ex3[1], 2, 0.8, color_constitutive, "Exon 3")
         
-        mid_1a = (ex1[1] + ex2a[0]) / 2
+        mid_1_inc = (ex1[1] + inc_exon[0]) / 2
         fig.add_trace(go.Scatter(
-            x=[ex1[1], mid_1a, ex2a[0]], y=[2.4, 3.2, 2.4],
+            x=[ex1[1], mid_1_inc, inc_exon[0]], y=[2.4, 3.2, 2.4],
             mode="lines+text", line=dict(color=color_inc_arc, width=3),
-            text=["", f"Exon 2A Reads: {inc_counts}", ""],
-            textposition="top center", name="Junction 1 -> 2A"
+            text=["", f"Exon {inc_short} Reads: {inc_counts}", ""],
+            textposition="top center", name=f"Junction 1 -> {inc_short}"
         ))
-        mid_a3 = (ex2a[1] + ex3[0]) / 2
+        mid_inc_3 = (inc_exon[1] + ex3[0]) / 2
         fig.add_trace(go.Scatter(
-            x=[ex2a[1], mid_a3, ex3[0]], y=[2.4, 3.2, 2.4],
-            mode="lines", line=dict(color=color_inc_arc, width=3), name="Junction 2A -> 3"
+            x=[inc_exon[1], mid_inc_3, ex3[0]], y=[2.4, 3.2, 2.4],
+            mode="lines", line=dict(color=color_inc_arc, width=3), name=f"Junction {inc_short} -> 3"
         ))
 
-        # Bottom Track: Includes Exon 2B (Exon 2A skipped)
+        # Bottom Track: Skipping Isoform (rMATS SJC)
         add_exon_box(ex1[0], ex1[1], -2, 0.8, color_constitutive, "Exon 1")
-        add_exon_box(ex2b[0], ex2b[1], -2, 0.8, color_mxe_b, "Exon 2B (Isoform 2)")
+        add_exon_box(exc_exon[0], exc_exon[1], -2, 0.8, color_mxe_b, exc_lbl)
         add_exon_box(ex3[0], ex3[1], -2, 0.8, color_constitutive, "Exon 3")
 
-        mid_1b = (ex1[1] + ex2b[0]) / 2
+        mid_1_exc = (ex1[1] + exc_exon[0]) / 2
         fig.add_trace(go.Scatter(
-            x=[ex1[1], mid_1b, ex2b[0]], y=[-2.4, -3.4, -2.4],
+            x=[ex1[1], mid_1_exc, exc_exon[0]], y=[-2.4, -3.4, -2.4],
             mode="lines+text", line=dict(color=color_exc_arc, width=3),
-            text=["", f"Exon 2B Reads: {exc_counts}", ""],
-            textposition="bottom center", name="Junction 1 -> 2B"
+            text=["", f"Exon {exc_short} Reads: {exc_counts}", ""],
+            textposition="bottom center", name=f"Junction 1 -> {exc_short}"
         ))
-        mid_b3 = (ex2b[1] + ex3[0]) / 2
+        mid_exc_3 = (exc_exon[1] + ex3[0]) / 2
         fig.add_trace(go.Scatter(
-            x=[ex2b[1], mid_b3, ex3[0]], y=[-2.4, -3.4, -2.4],
-            mode="lines", line=dict(color=color_exc_arc, width=3), name="Junction 2B -> 3"
+            x=[exc_exon[1], mid_exc_3, ex3[0]], y=[-2.4, -3.4, -2.4],
+            mode="lines", line=dict(color=color_exc_arc, width=3), name=f"Junction {exc_short} -> 3"
         ))
 
     elif event == "A5SS":
@@ -470,8 +504,16 @@ def plot_exon_structure(
         ))
 
     # Track Labels & Title layout
-    tick_inclusion = f"Inclusion Isoform ({event})" if event != "MXE" else "Isoform 1 (Exon 2A)"
-    tick_exclusion = "Exclusion Isoform" if event != "MXE" else "Isoform 2 (Exon 2B)"
+    if event == "MXE":
+        if coord_data.get("strand") == "-":
+            tick_inclusion = "Inclusion (Exon 2B, - Strand)"
+            tick_exclusion = "Exclusion (Exon 2A, - Strand)"
+        else:
+            tick_inclusion = "Inclusion (Exon 2A)"
+            tick_exclusion = "Exclusion (Exon 2B)"
+    else:
+        tick_inclusion = f"Inclusion Isoform ({event})"
+        tick_exclusion = "Exclusion Isoform"
 
     fig.update_layout(
         title=None,
